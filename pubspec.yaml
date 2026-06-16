@@ -35,6 +35,9 @@ dependencies:
   speech_to_text: ^6.6.1      # 語音辨識
   web_socket_channel: ^3.0.1  # WebSocket 通訊
   http: ^1.2.1                # HTTP 請求
+  image_picker: ^1.1.2        # 選擇圖片（行動裝置）
+  file_picker: ^8.1.7         # 選擇圖片（Web / 桌面）
+  shared_preferences: ^2.5.3  # 側欄收闔狀態
 
 dev_dependencies:
   flutter_test:

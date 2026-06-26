@@ -1,0 +1,46 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Intellect Archive (Chrome · 僅 App)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "toolArgs": [
+        "--dart-define=API_BASE_URL=http://localhost:5678"
+      ]
+    },
+    {
+      "name": "Intellect Archive (Chrome · 本機 n8n 自動啟動)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "preLaunchTask": "n8n: start (localhost:5678)",
+      "toolArgs": [
+        "--dart-define=API_BASE_URL=http://localhost:5678"
+      ]
+    },
+    {
+      "name": "Intellect Archive (Chrome · n8n Cloud)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "chrome",
+      "toolArgs": [
+        "--dart-define=API_BASE_URL=https://你的實例.app.n8n.cloud"
+      ]
+    },
+    {
+      "name": "Intellect Archive (Windows 桌面)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "deviceId": "windows",
+      "toolArgs": [
+        "--dart-define=API_BASE_URL=http://localhost:5678"
+      ]
+    }
+  ]
+}

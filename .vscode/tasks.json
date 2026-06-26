@@ -1,0 +1,55 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "flutter: pub get",
+      "type": "shell",
+      "command": "flutter",
+      "args": ["pub", "get"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "Path": "C:\\src\\flutter\\bin;${env:Path}"
+        }
+      },
+      "group": "build",
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "n8n: start (localhost:5678)",
+      "type": "shell",
+      "command": "npx --yes n8n",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "N8N_HOST": "localhost",
+          "N8N_PORT": "5678",
+          "N8N_PROTOCOL": "http",
+          "WEBHOOK_URL": "http://localhost:5678/",
+          "GENERIC_TIMEZONE": "Asia/Taipei",
+          "TZ": "Asia/Taipei"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "n8n",
+        "pattern": {
+          "regexp": "."
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": ".",
+          "endsPattern": "(Editor is now accessible via|n8n ready on)"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "group": "n8n"
+      }
+    }
+  ]
+}

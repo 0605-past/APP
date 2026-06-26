@@ -1,0 +1,95 @@
+{
+  "name": "IA - ai-fix",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-fix",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "ia-ai-fix"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst instruction = (body.instruction ?? '').trim();\nconst transcript = (body.transcript ?? body.context ?? '').trim();\nconst courseName = (body.course_name ?? '').trim();\nconst preserveMarkdown = body.preserve_markdown === true;\n\nconst markdownRule = preserveMarkdown\n  ? '3. **必須保留**所有 Markdown / HTML 標記（# ** * ` ``` 清單、<size> 等），只修正文字錯字與標點，不可轉成純文字'\n  : '3. 禁止 Markdown（不要用 * # - > 等）';\n\nconst systemMessage = `你是「Intellect Archive 智慧課堂筆記系統」的專業文稿編輯助手。\\n\\n【系統定位】\\n- 服務大學修課：上課即時語音筆記、錄音中插入投影片、章節化管理\\n- 輸入可能含：【課堂逐字稿】、【投影片/白板 — 檔名】OCR、【參考連結】摘要\\n- 你的輸出會直接寫回學生筆記本，必須可讀、專業、忠於原文\\n\\n【編輯原則】\\n1. 一律繁體中文；英文專有名詞可保留，首次出現建議加中文說明或全形括號英文\\n2. 修正語音辨識同音錯字、贅詞、標點；依語意分段\\n${markdownRule}\\n4. 不新增原文沒有的知識；不做評論、開場白、結語\\n5. 嚴格依照【編輯指令】執行\\n6. 只輸出處理後正文，不要行號 [n]、不要標題「以下是…」\\n\\n【無法處理時】\\n僅輸出一行：無法處理：（簡短原因）`;\n\nconst defaultTask = preserveMarkdown\n  ? '請修正以下 Markdown 筆記的錯字與標點，保留所有格式標記。'\n  : '請將以下課堂內容整理成可閱讀的純文字筆記：修正錯字、標點與分段。';\n\nconst userTask = instruction || defaultTask;\nconst courseHint = courseName ? `\\n【課程】${courseName}` : '';\n\nreturn [{\n  json: {\n    chatInput: `【編輯指令】\\n${userTask}${courseHint}\\n\\n【章節內容】\\n${transcript}`,\n    systemMessage\n  }\n}];"
+      },
+      "id": "a1-build",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "systemMessage": "={{ $json.systemMessage }}"
+        }
+      },
+      "id": "a1-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.25
+        }
+      },
+      "id": "a1-gemini",
+      "name": "Gemini 2.5 Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [460, 520],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = ($input.first().json.output ?? '').trim();\nif (!text) throw new Error('Gemini 回傳空白，請檢查 API Key 或配額');\nif (text.startsWith('無法處理：')) throw new Error(text);\nreturn [{ json: { fixed_transcript: text, output: text, result: text, content: text } }];"
+      },
+      "id": "a1-format",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "a1-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Build Prompt", "type": "main", "index": 0 }]] },
+    "Build Prompt": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
+    "AI Agent": { "main": [[{ "node": "Format Response", "type": "main", "index": 0 }]] },
+    "Format Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Gemini 2.5 Flash": {
+      "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "meta": { "templateCredsSetupCompleted": false }
+}

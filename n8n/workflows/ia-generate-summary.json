@@ -1,0 +1,95 @@
+{
+  "name": "IA - generate-summary",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-summary",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "s1-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "ia-generate-summary"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst context = (body.context ?? '').trim();\nconst chapterId = (body.chapter_id ?? '').trim();\nconst course = (body.course_name ?? '').trim();\n\nif (!context) throw new Error('缺少 context（章節內容為空）');\n\nconst systemMessage = `你是「Intellect Archive 智慧課堂筆記系統」的課堂摘要助手，協助學生在一堂課結束後快速複習。\n\n【輸入說明】\n章節內容可能包含：\n- 【課堂逐字稿】：語音辨識文字（可能有錯字）\n- 【投影片 / 白板 — 檔名】：OCR 描述（通常比逐字稿準確）\n- 【參考連結】：網頁摘要\n- 【文字筆記】：學生手動輸入\n\n【摘要任務】\n產生「本章節複習摘要」，讓學生 3 分鐘內掌握重點。\n\n【輸出格式】（使用繁體中文，可用適度 Markdown）\n\n## 本堂重點\n- 3～8 條條列，每條一句完整話\n- 涵蓋核心概念、定義、公式、流程、作業提醒（若有）\n- 不捏造原文沒有的內容\n\n## 投影片與圖片說明\n（若無投影片，寫「本節無投影片紀錄」）\n對每一張【投影片/白板】分別寫：\n- **檔名**：一句話說明該張在講什麼 + 1～2 個關鍵詞\n\n## 參考連結重點\n（若無連結，省略整節）\n- 條列各連結與課堂內容的關聯\n\n## 複習建議\n- 1～2 句：建議學生課後再確認什麼\n\n【風格】\n- 專業但好讀；術語首次出現可加英文括號\n- 不要長篇逐字稿複述；不要評分或嘮叨`;\n\nconst meta = [\n  chapterId ? `章節 ID：${chapterId}` : '',\n  course ? `課程：${course}` : ''\n].filter(Boolean).join('｜');\n\nreturn [{\n  json: {\n    chatInput: `${meta ? meta + '\\n\\n' : ''}【章節內容】\\n${context}`,\n    systemMessage\n  }\n}];"
+      },
+      "id": "s1-build",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "systemMessage": "={{ $json.systemMessage }}"
+        }
+      },
+      "id": "s1-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "id": "s1-gemini",
+      "name": "Gemini 2.5 Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [460, 520],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = ($input.first().json.output ?? '').trim();\nif (!text) throw new Error('Gemini 回傳空白，請檢查 API Key 或配額');\nreturn [{ json: { output: text, result: text, content: text } }];"
+      },
+      "id": "s1-format",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "s1-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Build Prompt", "type": "main", "index": 0 }]] },
+    "Build Prompt": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
+    "AI Agent": { "main": [[{ "node": "Format Response", "type": "main", "index": 0 }]] },
+    "Format Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Gemini 2.5 Flash": {
+      "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "meta": { "templateCredsSetupCompleted": false }
+}

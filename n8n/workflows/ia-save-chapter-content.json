@@ -1,0 +1,51 @@
+{
+  "name": "IA - save-chapter-content",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "save-chapter-content",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "g7000001-0001-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "ia-save-chapter-content"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst chapterId = body.chapter_id;\nif (!chapterId) {\n  return [{ json: { status: 400, body: { ok: false, message: 'missing chapter_id' } } }];\n}\nconst store = $getWorkflowStaticData('global');\nif (!store.chapters) store.chapters = {};\nstore.chapters[chapterId] = {\n  chapter_id: chapterId,\n  course_name: body.course_name ?? '',\n  segments: body.segments ?? [],\n  blocks: body.blocks ?? [],\n  last_updated: body.last_updated ?? new Date().toISOString(),\n  block_count: body.block_count ?? (body.blocks?.length ?? 0)\n};\nreturn [{ json: { status: 200, body: { ok: true, chapter_id: chapterId } } }];"
+      },
+      "id": "g7000001-0001-4000-8000-000000000002",
+      "name": "Save Chapter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "id": "g7000001-0001-4000-8000-000000000003",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [480, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Save Chapter", "type": "main", "index": 0 }]] },
+    "Save Chapter": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "versionId": "ia-save-chapter-content-v2",
+  "meta": { "templateCredsSetupCompleted": true }
+}

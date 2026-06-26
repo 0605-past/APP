@@ -1,0 +1,113 @@
+{
+  "name": "IA - process-link",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "process-link",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "l1-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "ia-process-link"
+    },
+    {
+      "parameters": {
+        "url": "={{ ($json.body ?? $json).url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "l1-fetch",
+      "name": "Fetch Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $('Webhook').first().json.body ?? $('Webhook').first().json;\nconst url = (body.url ?? '').trim();\nconst course = (body.course_name ?? '').trim();\nconst html = $input.first().json.data ?? $input.first().json.body ?? '';\nconst text = String(html)\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim()\n  .slice(0, 12000);\n\nif (!text) throw new Error('無法取得網頁文字內容');\n\nconst systemMessage = `你是「Intellect Archive」課堂筆記系統的參考資料摘要助手。\n\n【任務】\n學生在上課筆記中貼了一個參考連結。請摘要網頁內容，供後續 AI 問答使用（學生筆記只顯示 URL，不顯示此摘要）。\n\n【輸出格式】（繁體中文，純文字條列，不要 Markdown #）\n1. **來源性質**：官方文件 / 教學文章 / 論文 / 新聞 / 其他\n2. **主題一句話**\n3. **重點條列**：3～8 點，每點完整一句\n4. **與課堂可能相關的關鍵詞**：3～6 個\n5. **注意**：若內容與課程無關或為登入頁／錯誤頁，說明狀況即可\n\n【規則】\n- 不捏造網頁沒有的內容\n- 保留重要英文專有名詞\n- 不要貼原文大段複製`;\n\nconst courseHint = course ? `\\n課程：${course}` : '';\n\nreturn [{\n  json: {\n    chatInput: `【參考連結】${url}${courseHint}\\n\\n【網頁擷取文字（可能不完整）】\\n${text}`,\n    systemMessage\n  }\n}];"
+      },
+      "id": "l1-build",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "systemMessage": "={{ $json.systemMessage }}"
+        }
+      },
+      "id": "l1-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash-lite",
+        "options": {
+          "temperature": 0.25
+        }
+      },
+      "id": "l1-gemini",
+      "name": "Gemini 2.5 Flash Lite",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [660, 520],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const text = ($input.first().json.output ?? '').trim();\nif (!text) throw new Error('連結摘要回傳空白');\nreturn [{ json: { extracted_text: text, summary: text, output: text, content: text } }];"
+      },
+      "id": "l1-format",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "l1-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1100, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Fetch Page", "type": "main", "index": 0 }]] },
+    "Fetch Page": { "main": [[{ "node": "Build Prompt", "type": "main", "index": 0 }]] },
+    "Build Prompt": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
+    "AI Agent": { "main": [[{ "node": "Format Response", "type": "main", "index": 0 }]] },
+    "Format Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Gemini 2.5 Flash Lite": {
+      "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "meta": { "templateCredsSetupCompleted": false }
+}

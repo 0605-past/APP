@@ -1,0 +1,50 @@
+{
+  "name": "IA - get-chapter-content",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "get-chapter-content",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "f6000001-0001-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "ia-get-chapter-content"
+    },
+    {
+      "parameters": {
+        "jsCode": "const chapterId = $input.first().json.query?.id;\nif (!chapterId) {\n  return [{ json: { status: 400, body: { message: 'missing query id' } } }];\n}\nconst store = $getWorkflowStaticData('global');\nif (!store.chapters) store.chapters = {};\nconst row = store.chapters[chapterId];\nif (!row) {\n  return [{ json: { status: 404, body: { message: 'not found' } } }];\n}\nlet segments = row.segments;\nlet blocks = row.blocks;\nif (typeof segments === 'string') { try { segments = JSON.parse(segments); } catch (e) { segments = []; } }\nif (typeof blocks === 'string') { try { blocks = JSON.parse(blocks); } catch (e) { blocks = []; } }\nreturn [{ json: {\n  status: 200,\n  body: {\n    chapter_id: row.chapter_id ?? chapterId,\n    course_name: row.course_name ?? 'Unknown',\n    segments: segments ?? [],\n    blocks: blocks ?? [],\n    last_updated: row.last_updated ?? new Date().toISOString()\n  }\n} }];"
+      },
+      "id": "f6000001-0001-4000-8000-000000000002",
+      "name": "Load Chapter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "id": "f6000001-0001-4000-8000-000000000003",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [480, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Load Chapter", "type": "main", "index": 0 }]] },
+    "Load Chapter": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "versionId": "ia-get-chapter-content-v2",
+  "meta": { "templateCredsSetupCompleted": true }
+}

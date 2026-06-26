@@ -32,9 +32,13 @@ class EditorViewModel extends ChangeNotifier {
   String? _studioResult;
   String? _studioError;
   CenterPanelTab _centerTab = CenterPanelTab.notebook;
+  ChapterMode _chapterMode = ChapterMode.liveLecture;
+  bool _showChapterGuide = true;
   String? _courseName;
+  String? _chapterName;
   List<String> _courseTerminology = const [];
   CourseLanguage _courseLanguage = CourseLanguage.zhTW;
+  DateTime? _lastCloudSyncedAt;
   final ValueNotifier<NoteAnchorTarget?> noteAnchorHighlight =
       ValueNotifier(null);
   Timer? _anchorHighlightTimer;
@@ -58,6 +62,9 @@ class EditorViewModel extends ChangeNotifier {
   String? get studioResult => _studioResult;
   String? get studioError => _studioError;
   CenterPanelTab get centerTab => _centerTab;
+  ChapterMode get chapterMode => _chapterMode;
+  bool get showChapterGuide => _showChapterGuide;
+  bool get canRecord => _chapterMode != ChapterMode.review;
   String? get generatedOutput => _currentChapter?.generatedOutput;
   String? get generatedOutputTool => _currentChapter?.generatedOutputTool;
   bool get hasGeneratedOutput =>
@@ -68,6 +75,29 @@ class EditorViewModel extends ChangeNotifier {
   List<String> get courseTerminology => _courseTerminology;
   String? get courseName => _courseName;
   CourseLanguage get courseLanguage => _courseLanguage;
+  bool get hasUnsavedCloudChanges {
+    if (_currentChapter == null || !_currentChapter!.hasNoteContent) {
+      return false;
+    }
+    if (_lastCloudSyncedAt == null) return true;
+    return _currentChapter!.lastUpdated.isAfter(_lastCloudSyncedAt!);
+  }
+
+  String get cloudSyncTooltip {
+    if (_currentChapter == null || !_currentChapter!.hasNoteContent) {
+      return '尚無內容';
+    }
+    if (_lastCloudSyncedAt == null) {
+      return '尚未同步至雲端（本機已自動儲存）';
+    }
+    if (hasUnsavedCloudChanges) {
+      return '有未同步變更（本機已儲存）';
+    }
+    final t = _lastCloudSyncedAt!;
+    final hh = t.hour.toString().padLeft(2, '0');
+    final mm = t.minute.toString().padLeft(2, '0');
+    return '已同步雲端 · $hh:$mm';
+  }
 
   void setCourseContext(Course? course) {
     if (course == null) return;
@@ -290,21 +320,56 @@ class EditorViewModel extends ChangeNotifier {
     _persistLocal();
   }
 
-  /// 載入：優先本地快取 → 沒有則從 n8n（Google Sheets）抓取
-  Future<void> loadChapter(String chapterId, String courseName) async {
+  void dismissChapterGuide() {
+    if (!_showChapterGuide) return;
+    _showChapterGuide = false;
+    notifyListeners();
+  }
+
+  void applyChapterMode(ChapterMode mode) {
+    _chapterMode = mode;
+    switch (mode) {
+      case ChapterMode.liveLecture:
+        _centerTab = CenterPanelTab.notebook;
+      case ChapterMode.postClass:
+        _centerTab = CenterPanelTab.notebook;
+      case ChapterMode.review:
+        if (hasGeneratedOutput) {
+          _centerTab = CenterPanelTab.summary;
+        } else if (segments.isNotEmpty || blocks.isNotEmpty) {
+          _centerTab = CenterPanelTab.timeline;
+        } else {
+          _centerTab = CenterPanelTab.summary;
+        }
+    }
+    notifyListeners();
+  }
+
+  /// 載入：本機磁碟 → 記憶體快取 → n8n（Google Sheets）
+  Future<void> loadChapter(
+    String chapterId,
+    String courseName, {
+    ChapterMode? mode,
+    String? chapterName,
+  }) async {
     _isProcessing = true;
     _currentError = null;
     _chatHistory = [];
     _clearSegmentHistory();
     _clearStudioState();
     _centerTab = CenterPanelTab.notebook;
+    _lastCloudSyncedAt = null;
+    _showChapterGuide = true;
+    _chapterName = chapterName;
     notifyListeners();
+
+    await _contentStore.ensureLoaded();
+    _lastCloudSyncedAt = _contentStore.cloudSyncedAt(chapterId);
 
     final cached = _contentStore.get(chapterId);
     if (cached != null) {
       _currentChapter = cached.copyWith(courseName: courseName);
-      _isProcessing = false;
-      notifyListeners();
+      _finishChapterLoad(mode);
       return;
     }
 
@@ -324,9 +389,17 @@ class EditorViewModel extends ChangeNotifier {
         lastUpdated: DateTime.now(),
       );
     } finally {
-      _isProcessing = false;
-      notifyListeners();
+      _finishChapterLoad(mode);
     }
+  }
+
+  void _finishChapterLoad(ChapterMode? mode) {
+    if (mode != null) {
+      applyChapterMode(mode);
+    }
+    _showChapterGuide = !hasContent;
+    _isProcessing = false;
+    notifyListeners();
   }
 
   /// 離開編輯器：本地快取 + 同步至 Google Sheets
@@ -339,7 +412,12 @@ class EditorViewModel extends ChangeNotifier {
 
     _persistLocal();
     try {
-      await _apiService.saveChapterContent(_currentChapter!);
+      await _apiService.saveChapterContent(
+        _currentChapter!,
+        chapterName: _chapterName,
+        chapterMode: _chapterMode,
+      );
+      _markCloudSynced();
       debugPrint('Auto-saved chapter ${_currentChapter!.id} to cloud');
     } catch (e) {
       debugPrint('Auto-save to cloud failed: $e');
@@ -357,8 +435,14 @@ class EditorViewModel extends ChangeNotifier {
     try {
       _currentChapter = _currentChapter!.copyWith(lastUpdated: DateTime.now());
       _persistLocal();
-      final success = await _apiService.saveChapterContent(_currentChapter!);
-      if (!success) {
+      final success = await _apiService.saveChapterContent(
+        _currentChapter!,
+        chapterName: _chapterName,
+        chapterMode: _chapterMode,
+      );
+      if (success) {
+        _markCloudSynced();
+      } else {
         _currentError = '儲存失敗';
       }
       return success;
@@ -372,9 +456,18 @@ class EditorViewModel extends ChangeNotifier {
     }
   }
 
+  void _markCloudSynced() {
+    if (_currentChapter == null) return;
+    final at = DateTime.now();
+    _lastCloudSyncedAt = at;
+    _contentStore.setCloudSyncedAt(_currentChapter!.id, at);
+    notifyListeners();
+  }
+
   void _persistLocal() {
     if (_currentChapter == null) return;
     _currentChapter = _currentChapter!.copyWith(lastUpdated: DateTime.now());
+    if (hasContent) _showChapterGuide = false;
     _contentStore.save(_currentChapter!);
   }
 
@@ -459,18 +552,23 @@ class EditorViewModel extends ChangeNotifier {
   }
 
   void jumpToAnchor(NoteAnchorTarget target) {
-    final hasInterleaved = blocks.any(
-      (b) => b.type == NoteBlockType.image || b.type == NoteBlockType.link,
-    );
-    if (target.kind == NoteAnchorKind.block && hasInterleaved) {
-      _centerTab = CenterPanelTab.notebook;
-    } else if (target.kind == NoteAnchorKind.segment &&
-        hasInterleaved &&
-        segments.isNotEmpty) {
-      _centerTab = CenterPanelTab.notebook;
-    } else {
-      _centerTab = CenterPanelTab.timeline;
+    switch (target.kind) {
+      case NoteAnchorKind.block:
+        _centerTab = CenterPanelTab.notebook;
+      case NoteAnchorKind.segment:
+        final hasInterleaved = blocks.any(
+          (b) =>
+              b.type == NoteBlockType.image || b.type == NoteBlockType.link,
+        );
+        _centerTab = hasInterleaved
+            ? CenterPanelTab.notebook
+            : CenterPanelTab.timeline;
     }
+    _flashAnchorHighlight(target);
+  }
+
+  void showAnchorInTimeline(NoteAnchorTarget target) {
+    _centerTab = CenterPanelTab.timeline;
     _flashAnchorHighlight(target);
   }
 

@@ -23,7 +23,6 @@ import '../widgets/course_create_wizard.dart';
 import '../widgets/chapter_create_wizard.dart';
 import '../utils/chapter_markdown_export.dart';
 import '../utils/file_download.dart';
-import '../utils/course_navigation.dart';
 import '../services/recent_session_store.dart';
 
 class SpeechEditorScreen extends StatefulWidget {
@@ -81,7 +80,12 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
             : null);
 
     final currentSessionId = widget.courseChapter?.id ?? '1777933770339';
-    _editorViewModel.loadChapter(currentSessionId, widget.courseName);
+    _editorViewModel.loadChapter(
+      currentSessionId,
+      widget.courseName,
+      mode: widget.courseChapter?.mode,
+      chapterName: widget.courseChapter?.name,
+    );
     if (selectedCourse != null) {
       _editorViewModel.setCourseContext(selectedCourse);
     }
@@ -232,7 +236,11 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
     if (draft == null) return;
 
     final keepChapterId = _editorViewModel.currentChapter?.id;
-    final chapter = await _courseViewModel.addChapter(course, draft.name);
+    final chapter = await _courseViewModel.addChapter(
+      course,
+      draft.name,
+      mode: draft.mode,
+    );
     if (chapter == null) return;
 
     final updatedCourse = CourseStore.instance.findCourseById(course.id);
@@ -250,6 +258,11 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
 
   /// 處理點擊「開始/停止錄音」按鈕
   void _handleToggleRecording() {
+    if (!_editorViewModel.isRecording &&
+        _editorViewModel.chapterMode == ChapterMode.review) {
+      _showMessage('複習模式不提供錄音，請使用摘要與問答');
+      return;
+    }
     _recordingService.toggleRecording();
   }
 
@@ -280,12 +293,94 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
 
   void _handleSourceTap(ChatSource source) {
     _editorViewModel.jumpToSource(source);
-    _scrollToBottom(_voiceScrollController);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_editorViewModel.centerTab == CenterPanelTab.timeline) {
+        _scrollToBottom(_timelineScrollController);
+      } else {
+        _scrollToBottom(_voiceScrollController);
+      }
+    });
   }
 
   void _handleTimelineItemTap(NoteAnchorTarget target) {
     _editorViewModel.jumpToAnchor(target);
-    _scrollToBottom(_voiceScrollController);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_editorViewModel.centerTab == CenterPanelTab.timeline) {
+        _scrollToBottom(_timelineScrollController);
+      } else {
+        _scrollToBottom(_voiceScrollController);
+      }
+    });
+  }
+
+  void _handleShowBlockInTimeline(NoteAnchorTarget target) {
+    _editorViewModel.showAnchorInTimeline(target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _scrollToBottom(_timelineScrollController);
+    });
+  }
+
+  Future<bool> _confirmLeaveIfNeeded() async {
+    if (_editorViewModel.isRecording) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('錄音進行中'),
+          content: const Text('離開前請先停止錄音，否則可能遺失未儲存的語音內容。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('留下'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('仍要離開'),
+            ),
+          ],
+        ),
+      );
+      return ok ?? false;
+    }
+
+    if (!_editorViewModel.hasUnsavedCloudChanges) return true;
+
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('尚未同步雲端'),
+        content: const Text(
+          '本章節已儲存在本機，但尚未上傳至雲端。要離開前先同步嗎？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'stay'),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'leave'),
+            child: const Text('直接離開'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, 'save'),
+            child: const Text('同步後離開'),
+          ),
+        ],
+      ),
+    );
+
+    if (choice == 'save') {
+      final ok = await _editorViewModel.saveChapter();
+      if (!mounted) return false;
+      if (ok) {
+        _showMessage('✅ 已同步至雲端');
+        return true;
+      }
+      _showMessage('❌ 雲端同步失敗，本機內容仍保留');
+      return false;
+    }
+    return choice == 'leave';
   }
 
   Future<void> _handleExportChapter() async {
@@ -308,11 +403,23 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
     _showMessage(downloaded ? '已下載 $filename' : '已複製章節 Markdown 到剪貼簿');
   }
 
-  /// 處理點擊「提出問題」按鈕
-  void _handleAskQuestion() async {
+  Future<void> _askSuggestedQuestion(String question) async {
+    _refinementController.text = question;
+    await _handleAskQuestion();
+  }
+
+  Future<void> _handleQuickInsertImage() async {
+    if (_editorViewModel.isProcessing) return;
+    if (_editorViewModel.chapterMode == ChapterMode.review) {
+      _showMessage('複習模式請使用摘要與問答');
+      return;
+    }
+    await _handleAddImage();
+  }
+  Future<void> _handleAskQuestion() async {
     final question = _refinementController.text.trim();
     if (question.isEmpty) {
-      _showMessage("請輸入提問");
+      _showMessage('請輸入提問');
       return;
     }
     _refinementController.clear();
@@ -323,7 +430,7 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
   /// 處理復原 AI 精煉
   void _handleUndo() {
     _editorViewModel.undo();
-    _showMessage("↩ 已復原上一步");
+    _showMessage('↩ 已還原至排版／編輯前');
   }
 
   /// 處理重做 AI 精煉
@@ -509,7 +616,12 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
     _courseViewModel.selectChapter(chapter);
     _editorViewModel.setCourseContext(course);
     _syncRecordingSpeechHints(course);
-    _editorViewModel.loadChapter(chapter.id, course.name);
+    _editorViewModel.loadChapter(
+      chapter.id,
+      course.name,
+      mode: chapter.mode,
+      chapterName: chapter.name,
+    );
     unawaited(
       RecentSessionStore.instance.save(
         RecentSession(
@@ -526,10 +638,36 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      onPopInvokedWithResult: (didPop, _) {
+    return Shortcuts(
+      shortcuts: {
+        LogicalKeySet(
+          LogicalKeyboardKey.control,
+          LogicalKeyboardKey.shift,
+          LogicalKeyboardKey.keyI,
+        ): const _InsertImageIntent(),
+      },
+      child: Actions(
+        actions: {
+          _InsertImageIntent: CallbackAction<_InsertImageIntent>(
+            onInvoke: (_) {
+              unawaited(_handleQuickInsertImage());
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          autofocus: true,
+          child: PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
         if (didPop) {
           unawaited(_editorViewModel.saveChapterOnExit());
+          return;
+        }
+        final ok = await _confirmLeaveIfNeeded();
+        if (ok && context.mounted) {
+          unawaited(_editorViewModel.saveChapterOnExit());
+          Navigator.of(context).pop();
         }
       },
       child: Scaffold(
@@ -574,6 +712,18 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
                   ? Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        Tooltip(
+                          message: _editorViewModel.cloudSyncTooltip,
+                          child: Icon(
+                            _editorViewModel.hasUnsavedCloudChanges
+                                ? Icons.cloud_off_outlined
+                                : Icons.cloud_done_outlined,
+                            size: 20,
+                            color: _editorViewModel.hasUnsavedCloudChanges
+                                ? AppColors.accent
+                                : AppColors.accentTeal,
+                          ),
+                        ),
                         IconButton(
                           icon: const Icon(Icons.download_outlined),
                           tooltip: '匯出 Markdown',
@@ -582,8 +732,12 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
                         Padding(
                           padding: const EdgeInsets.only(right: 16),
                           child: IconButton(
-                            icon: const Icon(Icons.cloud_upload_outlined),
-                            tooltip: '儲存到雲端',
+                            icon: Icon(
+                              _editorViewModel.hasUnsavedCloudChanges
+                                  ? Icons.cloud_upload_outlined
+                                  : Icons.cloud_sync_outlined,
+                            ),
+                            tooltip: _editorViewModel.cloudSyncTooltip,
                             onPressed: _handleSave,
                           ),
                         ),
@@ -628,6 +782,14 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
                   timelineScrollController: _timelineScrollController,
                   highlightAnchorListenable: _editorViewModel.noteAnchorHighlight,
                   onTimelineItemTap: _handleTimelineItemTap,
+                  onShowBlockInTimeline: _handleShowBlockInTimeline,
+                  chapterMode: _editorViewModel.chapterMode,
+                  showChapterGuide: _editorViewModel.showChapterGuide,
+                  onDismissChapterGuide: _editorViewModel.dismissChapterGuide,
+                  sttStatusListenable: _recordingService.sttStatus,
+                  courseName: _editorViewModel.courseName ?? widget.courseName,
+                  hasNoteContent: _editorViewModel.hasContent,
+                  onSuggestedQuestion: _askSuggestedQuestion,
                   onToggleRecording: _handleToggleRecording,
                   onNoteChanged: _editorViewModel.updateNoteText,
                   onCenterTabChanged: _editorViewModel.setCenterTab,
@@ -659,12 +821,22 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
                 onOpenNotebookPage: _openNotebookPage,
                 onSourceTap: _handleSourceTap,
                 hasCenterSummary: _editorViewModel.hasGeneratedOutput,
+                courseName: _editorViewModel.courseName ?? widget.courseName,
+                summaryMarkdown: _editorViewModel.generatedOutput,
+                onSuggestedQuestion: _askSuggestedQuestion,
               ),
             ],
           );
         },
       ),
       ),
+          ),
+        ),
+      ),
     );
   }
+}
+
+class _InsertImageIntent extends Intent {
+  const _InsertImageIntent();
 }

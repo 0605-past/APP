@@ -10,7 +10,7 @@ import '../theme/app_theme.dart';
 import 'notebook_document.dart';
 
 /// 課堂時間軸：依語音段序穿插投影片 / 連結
-class ChapterTimelinePage extends StatelessWidget {
+class ChapterTimelinePage extends StatefulWidget {
   final List<SpeechSegment> segments;
   final List<NoteBlock> blocks;
   final ScrollController scrollController;
@@ -26,15 +26,58 @@ class ChapterTimelinePage extends StatelessWidget {
     this.highlightedAnchor,
   });
 
-  List<NoteBlock> get _mediaBlocks => blocks
+  @override
+  State<ChapterTimelinePage> createState() => _ChapterTimelinePageState();
+}
+
+class _ChapterTimelinePageState extends State<ChapterTimelinePage> {
+  NoteAnchorTarget? _lastScrolledAnchor;
+
+  List<NoteBlock> get _mediaBlocks => widget.blocks
       .where(
         (b) => b.type == NoteBlockType.image || b.type == NoteBlockType.link,
       )
       .toList();
 
   @override
+  void didUpdateWidget(ChapterTimelinePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.highlightedAnchor != oldWidget.highlightedAnchor) {
+      _scheduleScrollToHighlight();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scheduleScrollToHighlight());
+  }
+
+  void _scheduleScrollToHighlight() {
+    final anchor = widget.highlightedAnchor;
+    if (anchor == null || anchor == _lastScrolledAnchor) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final items = _buildTimelineItems();
+      final index = items.indexWhere(
+        (item) => item.anchor != null && item.anchor == anchor,
+      );
+      if (index < 0 || !widget.scrollController.hasClients) return;
+      _lastScrolledAnchor = anchor;
+      widget.scrollController.animateTo(
+        (index * 96.0).clamp(
+          0.0,
+          widget.scrollController.position.maxScrollExtent,
+        ),
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeInOut,
+      );
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (segments.isEmpty && _mediaBlocks.isEmpty) {
+    if (widget.segments.isEmpty && _mediaBlocks.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
@@ -74,7 +117,7 @@ class ChapterTimelinePage extends StatelessWidget {
     final items = _buildTimelineItems();
 
     return ListView.builder(
-      controller: scrollController,
+      controller: widget.scrollController,
       padding: const EdgeInsets.fromLTRB(16, 16, 20, 32),
       itemCount: items.length,
       itemBuilder: (context, index) {
@@ -86,14 +129,14 @@ class ChapterTimelinePage extends StatelessWidget {
           highlighted: _isHighlighted(item),
           onTap: item.anchor == null
               ? null
-              : () => onItemTap?.call(item.anchor!),
+              : () => widget.onItemTap?.call(item.anchor!),
         );
       },
     );
   }
 
   bool _isHighlighted(_TimelineItem item) {
-    final anchor = highlightedAnchor;
+    final anchor = widget.highlightedAnchor;
     if (anchor == null || item.anchor == null) return false;
     return anchor == item.anchor;
   }
@@ -105,7 +148,7 @@ class ChapterTimelinePage extends StatelessWidget {
     void addBlocks(int anchor) {
       for (final block in NotebookDocument.blocksAfterSegment(
         mediaBlocks,
-        segments.length,
+        widget.segments.length,
         anchor,
       )) {
         items.add(_TimelineItem.block(block));
@@ -113,8 +156,8 @@ class ChapterTimelinePage extends StatelessWidget {
     }
 
     addBlocks(0);
-    for (var i = 0; i < segments.length; i++) {
-      items.add(_TimelineItem.segment(i, segments[i]));
+    for (var i = 0; i < widget.segments.length; i++) {
+      items.add(_TimelineItem.segment(i, widget.segments[i]));
       addBlocks(i + 1);
     }
 

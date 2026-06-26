@@ -6,6 +6,7 @@ import '../services/course_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/course_navigation.dart';
 import '../widgets/chapter_create_wizard.dart';
+import '../widgets/chapter_edit_sheet.dart';
 import '../widgets/chapter_status_chip.dart';
 
 class CourseDetailPage extends StatefulWidget {
@@ -46,6 +47,7 @@ class _CourseDetailPageState extends State<CourseDetailPage> {
     final chapter = await _store.addChapter(
       courseId: course.id,
       name: draft.name,
+      mode: draft.mode,
     );
 
     if (chapter == null || !mounted) return;
@@ -79,6 +81,44 @@ class _CourseDetailPageState extends State<CourseDetailPage> {
     if (confirmed != true) return;
     ChapterContentStore.instance.remove(chapter.id);
     await _store.removeChapter(widget.courseId, chapter.id);
+  }
+
+  Future<void> _editChapter(CourseChapter chapter) async {
+    final draft = await ChapterEditSheet.show(context, chapter: chapter);
+    if (draft == null) return;
+
+    final ok = await _store.updateChapter(
+      courseId: widget.courseId,
+      chapterId: chapter.id,
+      name: draft.name,
+      mode: draft.mode,
+    );
+
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('章節已更新')),
+      );
+      setState(() {});
+    }
+  }
+
+  Future<void> _handleChapterMenu(
+    String action,
+    Course course,
+    CourseChapter chapter,
+  ) async {
+    switch (action) {
+      case 'open':
+        await openChapterEditor(context, course: course, chapter: chapter);
+      case 'review':
+        await openChapterReview(context, course: course, chapter: chapter);
+      case 'edit':
+        await _editChapter(chapter);
+      case 'delete':
+        await _deleteChapter(chapter);
+        if (mounted) setState(() {});
+    }
   }
 
   @override
@@ -225,7 +265,6 @@ class _CourseDetailPageState extends State<CourseDetailPage> {
                             course: course,
                             chapter: chapter,
                           ),
-                          onLongPress: () => _deleteChapter(chapter),
                           child: Padding(
                             padding: const EdgeInsets.all(14),
                             child: Row(
@@ -237,8 +276,8 @@ class _CourseDetailPageState extends State<CourseDetailPage> {
                                     color: AppColors.surfaceCenter,
                                     borderRadius: BorderRadius.circular(10),
                                   ),
-                                  child: const Icon(
-                                    Icons.menu_book_outlined,
+                                  child: Icon(
+                                    chapter.mode.icon,
                                     color: AppColors.accent,
                                     size: 22,
                                   ),
@@ -253,6 +292,14 @@ class _CourseDetailPageState extends State<CourseDetailPage> {
                                         style: const TextStyle(
                                           fontWeight: FontWeight.w600,
                                           color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        chapter.mode.label,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: AppColors.textMuted,
                                         ),
                                       ),
                                       const SizedBox(height: 4),
@@ -272,9 +319,67 @@ class _CourseDetailPageState extends State<CourseDetailPage> {
                                         color: AppColors.textMuted,
                                       ),
                                     ),
-                                    const Icon(
-                                      Icons.chevron_right,
-                                      color: AppColors.textMuted,
+                                    PopupMenuButton<String>(
+                                      tooltip: '章節選項',
+                                      icon: const Icon(
+                                        Icons.more_vert,
+                                        color: AppColors.textMuted,
+                                      ),
+                                      onSelected: (value) => _handleChapterMenu(
+                                        value,
+                                        course,
+                                        chapter,
+                                      ),
+                                      itemBuilder: (context) => [
+                                        const PopupMenuItem(
+                                          value: 'open',
+                                          child: ListTile(
+                                            leading: Icon(Icons.edit_note_outlined, size: 20),
+                                            title: Text('開啟筆記'),
+                                            contentPadding: EdgeInsets.zero,
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                        ),
+                                        const PopupMenuItem(
+                                          value: 'review',
+                                          child: ListTile(
+                                            leading: Icon(Icons.quiz_outlined, size: 20),
+                                            title: Text('複習測驗'),
+                                            subtitle: Text(
+                                              '依筆記出題並 AI 批改',
+                                              style: TextStyle(fontSize: 11),
+                                            ),
+                                            contentPadding: EdgeInsets.zero,
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                        ),
+                                        const PopupMenuDivider(),
+                                        const PopupMenuItem(
+                                          value: 'edit',
+                                          child: ListTile(
+                                            leading: Icon(Icons.drive_file_rename_outline, size: 20),
+                                            title: Text('編輯章節'),
+                                            contentPadding: EdgeInsets.zero,
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                        ),
+                                        const PopupMenuItem(
+                                          value: 'delete',
+                                          child: ListTile(
+                                            leading: Icon(
+                                              Icons.delete_outline,
+                                              size: 20,
+                                              color: AppColors.recording,
+                                            ),
+                                            title: Text(
+                                              '刪除章節',
+                                              style: TextStyle(color: AppColors.recording),
+                                            ),
+                                            contentPadding: EdgeInsets.zero,
+                                            visualDensity: VisualDensity.compact,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ],
                                 ),

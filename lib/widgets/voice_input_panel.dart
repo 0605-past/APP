@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/chapter.dart';
+import '../models/course.dart';
 import '../models/speech_segment.dart';
 import '../models/note_block.dart';
 import '../theme/app_theme.dart';
@@ -15,6 +16,7 @@ import 'chapter_timeline_page.dart';
 import 'notebook_document.dart';
 import 'notebook_paper.dart';
 import 'notebook_markdown_body.dart';
+import 'empty_chapter_guide.dart';
 import '../utils/markdown_heuristics.dart';
 
 enum NoteContentAction { image, link }
@@ -35,6 +37,14 @@ class VoiceInputPanel extends StatefulWidget {
   final ScrollController timelineScrollController;
   final ValueListenable<NoteAnchorTarget?> highlightAnchorListenable;
   final ValueChanged<NoteAnchorTarget>? onTimelineItemTap;
+  final ValueChanged<NoteAnchorTarget>? onShowBlockInTimeline;
+  final ChapterMode chapterMode;
+  final bool showChapterGuide;
+  final VoidCallback? onDismissChapterGuide;
+  final ValueListenable<String>? sttStatusListenable;
+  final String? courseName;
+  final bool hasNoteContent;
+  final ValueChanged<String>? onSuggestedQuestion;
   final VoidCallback onToggleRecording;
   final ValueChanged<String> onNoteChanged;
   final ValueChanged<CenterPanelTab> onCenterTabChanged;
@@ -62,6 +72,14 @@ class VoiceInputPanel extends StatefulWidget {
     required this.timelineScrollController,
     required this.highlightAnchorListenable,
     this.onTimelineItemTap,
+    this.onShowBlockInTimeline,
+    this.chapterMode = ChapterMode.liveLecture,
+    this.showChapterGuide = false,
+    this.onDismissChapterGuide,
+    this.sttStatusListenable,
+    this.courseName,
+    this.hasNoteContent = false,
+    this.onSuggestedQuestion,
     required this.onToggleRecording,
     required this.onNoteChanged,
     required this.onCenterTabChanged,
@@ -245,6 +263,14 @@ class _VoiceInputPanelState extends State<VoiceInputPanel> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (widget.showChapterGuide && widget.noteText.trim().isEmpty)
+                EmptyChapterGuide(
+                  mode: widget.chapterMode,
+                  onDismiss: widget.onDismissChapterGuide ?? () {},
+                  onStartRecording: widget.chapterMode == ChapterMode.liveLecture
+                      ? widget.onToggleRecording
+                      : null,
+                ),
               if (_notebookHasMarkdown && !_showMarkdownPreview)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -298,6 +324,16 @@ class _VoiceInputPanelState extends State<VoiceInputPanel> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (widget.showChapterGuide &&
+                widget.segments.isEmpty &&
+                mediaBlocks.isEmpty)
+              EmptyChapterGuide(
+                mode: widget.chapterMode,
+                onDismiss: widget.onDismissChapterGuide ?? () {},
+                onStartRecording: widget.chapterMode == ChapterMode.liveLecture
+                    ? widget.onToggleRecording
+                    : null,
+              ),
             ...NotebookDocument.buildInterleaved(
               segments: widget.segments,
               blocks: mediaBlocks,
@@ -346,6 +382,13 @@ class _VoiceInputPanelState extends State<VoiceInputPanel> {
       onTapImage: block.type == NoteBlockType.image
           ? () => _showImagePreview(context, block)
           : null,
+      onShowInTimeline: widget.onShowBlockInTimeline == null
+          ? null
+          : () => widget.onShowBlockInTimeline!(
+                NoteAnchorTarget.block(block.id),
+              ),
+      showLocalOnlyBadge:
+          block.type == NoteBlockType.image && block.content.isNotEmpty,
     );
   }
 
@@ -374,6 +417,9 @@ class _VoiceInputPanelState extends State<VoiceInputPanel> {
         blocks: widget.blocks,
         scrollController: widget.summaryScrollController,
         isProcessing: widget.isProcessing,
+        hasNoteContent: widget.hasNoteContent,
+        courseName: widget.courseName,
+        onSuggestedQuestion: widget.onSuggestedQuestion,
       );
     }
     if (widget.centerTab == CenterPanelTab.timeline) {
@@ -452,14 +498,13 @@ class _VoiceInputPanelState extends State<VoiceInputPanel> {
               color: AppColors.border,
             ),
             const Icon(Icons.circle, color: AppColors.recording, size: 8),
-            const SizedBox(width: 8),
-            const Text(
-              '錄音進行中…',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: AppColors.textPrimary,
-              ),
+            const SizedBox(width: 6),
+            _RecordingStats(
+              segmentCount: widget.segments.length,
+              imageCount: widget.blocks
+                  .where((b) => b.type == NoteBlockType.image)
+                  .length,
+              sttStatusListenable: widget.sttStatusListenable,
             ),
             IconButton(
               onPressed: widget.isProcessing
@@ -524,7 +569,23 @@ class _VoiceInputPanelState extends State<VoiceInputPanel> {
             ),
           ],
           const Spacer(),
-          ElevatedButton.icon(
+          if (widget.chapterMode == ChapterMode.review)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Chip(
+                avatar: Icon(
+                  ChapterMode.review.icon,
+                  size: 14,
+                  color: AppColors.accentTeal,
+                ),
+                label: const Text('複習模式', style: TextStyle(fontSize: 11)),
+                backgroundColor: AppColors.accentTeal.withValues(alpha: 0.12),
+                side: BorderSide.none,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          if (widget.chapterMode != ChapterMode.review)
+            ElevatedButton.icon(
             onPressed: widget.isProcessing ? null : widget.onToggleRecording,
             icon: Icon(widget.isRecording ? Icons.stop : Icons.mic, size: 18),
             label: Text(widget.isRecording ? '停止' : '開始'),
@@ -729,6 +790,59 @@ class _CenterTabChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _RecordingStats extends StatelessWidget {
+  final int segmentCount;
+  final int imageCount;
+  final ValueListenable<String>? sttStatusListenable;
+
+  const _RecordingStats({
+    required this.segmentCount,
+    required this.imageCount,
+    this.sttStatusListenable,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (sttStatusListenable == null) {
+      return _statsText('listening');
+    }
+    return ValueListenableBuilder<String>(
+      valueListenable: sttStatusListenable!,
+      builder: (context, status, _) => _statsText(status),
+    );
+  }
+
+  Widget _statsText(String status) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '$segmentCount 段 · $imageCount 圖',
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: AppColors.textSecondary,
+          ),
+        ),
+        if (status == 'reconnecting') ...[
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: AppColors.accent.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: const Text(
+              'STT 重連',
+              style: TextStyle(fontSize: 10, color: AppColors.accent),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

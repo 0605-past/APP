@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/chat_source.dart';
 import '../theme/app_theme.dart';
+import 'notebook_markdown_body.dart';
 
 /// 聊天氣泡 Widget
 class ChatBubble extends StatelessWidget {
@@ -52,15 +53,7 @@ class ChatBubble extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SelectableText(
-                    content,
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.5,
-                      fontWeight: isUser ? FontWeight.w500 : FontWeight.normal,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
+                  _buildMessageBody(context),
                   if (!isUser && sources.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     Text(
@@ -83,6 +76,27 @@ class ChatBubble extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildMessageBody(BuildContext context) {
+    final isError = !isUser && content.trimLeft().startsWith('❌');
+
+    if (!isUser && !isError) {
+      return NotebookMarkdownBody(
+        data: content,
+        styleSheet: NotebookMarkdownBody.chatStyle(context),
+      );
+    }
+
+    return SelectableText(
+      content,
+      style: TextStyle(
+        fontSize: 13,
+        height: 1.5,
+        fontWeight: isUser ? FontWeight.w500 : FontWeight.normal,
+        color: AppColors.textPrimary,
       ),
     );
   }

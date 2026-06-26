@@ -106,16 +106,16 @@ App 送出的欄位：`has_chapter_content`、`answer_mode`（`general` | `chapt
 回答正文後另起一行（**Format Response** 節點會解析並剝離）：
 
 ```
-SOURCES_JSON:{"sources":[{"type":"segment","label":"第3段","snippet":"15字內摘錄","segment_index":3},{"type":"image","label":"Addition投影片","snippet":"15字內摘錄","block_id":""}]}
+SOURCES_JSON:{"sources":[{"type":"segment","label":"第3段","snippet":"15字內摘錄","segment_index":2},{"type":"image","label":"第1張投影片","snippet":"15字內摘錄","block_id":""}]}
 ```
 
 | 欄位 | 說明 |
 |------|------|
 | `type` | `segment` \| `image` \| `link` |
-| `label` | 人類可讀，如「第 2 段」「投影片 — page3.png」 |
+| `label` | 人類可讀，如「第 2 段」「第 1 張投影片」 |
 | `snippet` | 原文 8～20 字摘錄 |
-| `segment_index` | 從 1 起算（對應逐字稿段次） |
-| `block_id` | 可選；App 會用 label/snippet 模糊比對 block |
+| `segment_index` | **從 0 起算**（第 1 段 = 0，第 3 段 = 2） |
+| `block_id` | 可選；投影片盡量附檔名，App 亦會用 label 模糊比對 |
 
 App 端 `enrichChatSources()` 會把出處對應到可點擊跳轉的段次或投影片。
 

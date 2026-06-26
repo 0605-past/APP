@@ -8,6 +8,7 @@
       "program": "lib/main.dart",
       "deviceId": "chrome",
       "toolArgs": [
+        "--web-port=8080",
         "--dart-define=API_BASE_URL=http://localhost:5678"
       ]
     },
@@ -19,6 +20,7 @@
       "deviceId": "chrome",
       "preLaunchTask": "n8n: start (localhost:5678)",
       "toolArgs": [
+        "--web-port=8080",
         "--dart-define=API_BASE_URL=http://localhost:5678"
       ]
     },
@@ -39,6 +41,7 @@
       "program": "lib/main.dart",
       "deviceId": "windows",
       "toolArgs": [
+        "--web-port=8080",
         "--dart-define=API_BASE_URL=http://localhost:5678"
       ]
     }

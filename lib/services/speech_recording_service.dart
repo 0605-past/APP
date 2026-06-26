@@ -39,6 +39,11 @@ class SpeechRecordingService {
   final Function(String content, String fullContext, {bool replaceLast})
       onSegmentCommitted;
   final Function(bool isRecording) onStatusChanged;
+  final ValueNotifier<String> sttStatus = ValueNotifier('idle');
+
+  void _setSttStatus(String status) {
+    if (sttStatus.value != status) sttStatus.value = status;
+  }
 
   SpeechRecordingService({
     required this.onTextUpdated,
@@ -114,6 +119,7 @@ class SpeechRecordingService {
     _lastResultAt = DateTime.now();
     onStatusChanged(_isRecording);
     onTextUpdated(_currentTempText);
+    _setSttStatus('listening');
     _startWatchdog();
     await _executeListen();
   }
@@ -287,6 +293,7 @@ class SpeechRecordingService {
     if (!force && _speechToText.isListening) return;
 
     _isRestarting = true;
+    _setSttStatus('reconnecting');
     _activeListenSession++;
     Future<void>(() async {
       await Future<void>.delayed(
@@ -312,6 +319,7 @@ class SpeechRecordingService {
 
       _isRestarting = false;
       if (_isRecording && !_isManuallyStopped) {
+        _setSttStatus('listening');
         await _executeListen();
       }
     });
@@ -359,6 +367,7 @@ class SpeechRecordingService {
 
     onStatusChanged(_isRecording);
     onTextUpdated(_currentTempText);
+    _setSttStatus('idle');
 
     if (_speechToText.isListening) {
       await _speechToText.stop();
@@ -369,5 +378,6 @@ class SpeechRecordingService {
     _watchdog?.cancel();
     _pauseCommitTimer?.cancel();
     _speechToText.stop();
+    sttStatus.dispose();
   }
 }

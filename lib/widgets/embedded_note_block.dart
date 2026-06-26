@@ -15,6 +15,8 @@ class EmbeddedNoteBlock extends StatelessWidget {
   final VoidCallback? onRemove;
   final VoidCallback? onRetry;
   final VoidCallback? onTapImage;
+  final VoidCallback? onShowInTimeline;
+  final bool showLocalOnlyBadge;
 
   const EmbeddedNoteBlock({
     super.key,
@@ -23,6 +25,8 @@ class EmbeddedNoteBlock extends StatelessWidget {
     this.onRemove,
     this.onRetry,
     this.onTapImage,
+    this.onShowInTimeline,
+    this.showLocalOnlyBadge = false,
   });
 
   @override
@@ -81,6 +85,30 @@ class EmbeddedNoteBlock extends StatelessWidget {
             right: 4,
             child: _buildActions(context),
           ),
+          if (compact && block.status == NoteBlockStatus.ready)
+            Positioned(
+              bottom: 6,
+              left: 6,
+              child: showLocalOnlyBadge
+                  ? Tooltip(
+                      message: '圖片僅儲存於本機，雲端同步不含圖片',
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: const Text(
+                          '本機',
+                          style: TextStyle(fontSize: 9, color: Colors.white70),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           if (compact && block.status == NoteBlockStatus.ready)
             Positioned(
               bottom: 6,
@@ -240,6 +268,15 @@ class EmbeddedNoteBlock extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (onShowInTimeline != null)
+            IconButton(
+              onPressed: onShowInTimeline,
+              icon: const Icon(Icons.timeline_outlined, size: 14),
+              tooltip: '在時間軸查看',
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.all(4),
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            ),
           if (block.status == NoteBlockStatus.error && onRetry != null)
             IconButton(
               onPressed: onRetry,

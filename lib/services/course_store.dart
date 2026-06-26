@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/course.dart';
+import 'api_service.dart';
 
 /// 全域課程資料，供首頁、章節頁、智慧編輯器共用
 class CourseStore extends ChangeNotifier {
@@ -12,11 +14,16 @@ class CourseStore extends ChangeNotifier {
 
   static const _storageKey = 'courses_v2';
   bool _loaded = false;
+  bool _restoredFromCloud = false;
   Future<void>? _loadFuture;
+  final ApiService _api = ApiService();
 
   final List<Course> courses = [];
 
   bool get isLoaded => _loaded;
+  bool get restoredFromCloud => _restoredFromCloud;
+
+  void clearRestoredFromCloudFlag() => _restoredFromCloud = false;
 
   Future<void> ensureLoaded() async {
     if (_loaded) return;
@@ -26,33 +33,13 @@ class CourseStore extends ChangeNotifier {
 
   Future<void> _loadInternal() async {
     try {
-      await _loadFromDisk().timeout(const Duration(seconds: 6));
+      await _loadFromDisk().timeout(const Duration(seconds: 8));
     } catch (e, st) {
       debugPrint('CourseStore ensureLoaded error: $e\n$st');
-      _seedDefaultIfEmpty();
     } finally {
       _loaded = true;
       notifyListeners();
     }
-  }
-
-  void _seedDefaultIfEmpty() {
-    if (courses.isNotEmpty) return;
-    courses.add(
-      Course(
-        id: '1777416181884',
-        name: '作業系統',
-        description: '探討核心、進程與記憶體管理',
-        semester: '114-1',
-        terminology: const [
-          'Operating System',
-          'Process',
-          'Thread',
-          '作業系統',
-        ],
-        chapters: [],
-      ),
-    );
   }
 
   Future<void> _loadFromDisk() async {
@@ -67,22 +54,32 @@ class CourseStore extends ChangeNotifier {
         for (final item in list) {
           courses.add(Course.fromJson(item as Map<String, dynamic>));
         }
-        if (courses.isNotEmpty) return;
       } catch (e) {
         debugPrint('CourseStore JSON parse error: $e');
         courses.clear();
       }
     }
 
-    _seedDefaultIfEmpty();
-    try {
-      await _persist().timeout(const Duration(seconds: 3));
-    } catch (e) {
-      debugPrint('CourseStore initial persist skipped: $e');
+    if (courses.isEmpty) {
+      await _restoreFromCloud();
     }
   }
 
-  Future<void> _persist() async {
+  Future<void> _restoreFromCloud() async {
+    try {
+      final fromCloud = await _api.getCourses().timeout(const Duration(seconds: 5));
+      if (fromCloud.isEmpty) return;
+
+      courses.addAll(fromCloud);
+      _restoredFromCloud = true;
+      await _persist(syncCloud: false);
+      debugPrint('CourseStore restored ${courses.length} course(s) from cloud');
+    } catch (e) {
+      debugPrint('CourseStore cloud restore failed: $e');
+    }
+  }
+
+  Future<void> _persist({bool syncCloud = true}) async {
     try {
       final prefs = await SharedPreferences.getInstance()
           .timeout(const Duration(seconds: 3));
@@ -90,8 +87,19 @@ class CourseStore extends ChangeNotifier {
         _storageKey,
         jsonEncode(courses.map((c) => c.toJson()).toList()),
       );
+      if (syncCloud) {
+        unawaited(_syncToCloud());
+      }
     } catch (e) {
       debugPrint('CourseStore persist error: $e');
+    }
+  }
+
+  Future<void> _syncToCloud() async {
+    try {
+      await _api.saveCourses(courses);
+    } catch (e) {
+      debugPrint('CourseStore cloud sync failed: $e');
     }
   }
 
@@ -191,5 +199,28 @@ class CourseStore extends ChangeNotifier {
     course.chapters.removeWhere((c) => c.id == chapterId);
     await _persist();
     notifyListeners();
+  }
+
+  Future<bool> updateChapter({
+    required String courseId,
+    required String chapterId,
+    String? name,
+    ChapterMode? mode,
+  }) async {
+    final course = findCourseById(courseId);
+    if (course == null) return false;
+
+    final index = course.chapters.indexWhere((c) => c.id == chapterId);
+    if (index < 0) return false;
+
+    final current = course.chapters[index];
+    course.chapters[index] = current.copyWith(
+      name: name?.trim().isNotEmpty == true ? name!.trim() : null,
+      mode: mode,
+      lastEditedAt: DateTime.now(),
+    );
+    await _persist();
+    notifyListeners();
+    return true;
   }
 }

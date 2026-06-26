@@ -1,0 +1,104 @@
+{
+  "name": "IA - app-data-store",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "save-chapter-content",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000001",
+      "name": "Webhook Save Chapter",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 200],
+      "webhookId": "ia-save-chapter-content"
+    },
+    {
+      "parameters": {
+        "path": "get-chapter-content",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000002",
+      "name": "Webhook Get Chapter",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 400],
+      "webhookId": "ia-get-chapter-content"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "save-courses",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000003",
+      "name": "Webhook Save Courses",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 600],
+      "webhookId": "ia-save-courses"
+    },
+    {
+      "parameters": {
+        "path": "get-courses",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1000001-0001-4000-8000-000000000004",
+      "name": "Webhook Get Courses",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 800],
+      "webhookId": "ia-get-courses"
+    },
+    {
+      "parameters": {
+        "jsCode": "function getStore() {\n  const store = $getWorkflowStaticData('global');\n  if (!store.chapters) store.chapters = {};\n  if (!store.courses) store.courses = [];\n  return store;\n}\n\nconst item = $input.first().json;\nconst body = item.body ?? item;\nconst query = item.query ?? {};\nconst store = getStore();\n\nif (body.courses !== undefined) {\n  store.courses = Array.isArray(body.courses) ? body.courses : [];\n  store.courses_updated_at = new Date().toISOString();\n  return [{ json: { status: 200, body: { ok: true, count: store.courses.length } } }];\n}\n\nif (body.chapter_id) {\n  store.chapters[body.chapter_id] = {\n    chapter_id: body.chapter_id,\n    course_name: body.course_name ?? '',\n    chapter_name: body.chapter_name ?? '',\n    chapter_mode: body.chapter_mode ?? 'liveLecture',\n    segments: body.segments ?? [],\n    blocks: body.blocks ?? [],\n    last_updated: body.last_updated ?? new Date().toISOString(),\n    block_count: body.block_count ?? (body.blocks?.length ?? 0)\n  };\n  return [{ json: { status: 200, body: { ok: true, chapter_id: body.chapter_id } } }];\n}\n\nif (query.id) {\n  const chapterId = query.id;\n  const row = store.chapters[chapterId];\n  if (!row) {\n    return [{ json: { status: 404, body: { message: 'not found' } } }];\n  }\n  let segments = row.segments;\n  let blocks = row.blocks;\n  if (typeof segments === 'string') { try { segments = JSON.parse(segments); } catch (e) { segments = []; } }\n  if (typeof blocks === 'string') { try { blocks = JSON.parse(blocks); } catch (e) { blocks = []; } }\n  return [{ json: {\n    status: 200,\n    body: {\n      chapter_id: row.chapter_id ?? chapterId,\n      course_name: row.course_name ?? 'Unknown',\n      segments: segments ?? [],\n      blocks: blocks ?? [],\n      last_updated: row.last_updated ?? new Date().toISOString()\n    }\n  } }];\n}\n\nlet courses = store.courses ?? [];\nif (!courses.length && store.chapters && Object.keys(store.chapters).length) {\n  const grouped = {};\n  for (const [id, row] of Object.entries(store.chapters)) {\n    const courseName = row.course_name || '未命名課程';\n    if (!grouped[courseName]) {\n      grouped[courseName] = {\n        id: 'recovered_' + courseName.replace(/\\s+/g, '_').slice(0, 24),\n        name: courseName,\n        description: '',\n        semester: '',\n        language: 'zhTW',\n        terminology: [],\n        chapters: [],\n        updated_at: new Date().toISOString()\n      };\n    }\n    grouped[courseName].chapters.push({\n      id: row.chapter_id ?? id,\n      name: row.chapter_name || row.chapter_id || id,\n      mode: row.chapter_mode || 'liveLecture',\n      created_at: row.last_updated ?? new Date().toISOString(),\n      last_edited_at: row.last_updated ?? new Date().toISOString(),\n      content: ''\n    });\n  }\n  courses = Object.values(grouped);\n  store.courses = courses;\n}\nreturn [{ json: { status: 200, body: { courses } } }];"
+      },
+      "id": "a1000001-0001-4000-8000-000000000010",
+      "name": "Data Store Logic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [280, 500]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "id": "a1000001-0001-4000-8000-000000000011",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [520, 500]
+    }
+  ],
+  "connections": {
+    "Webhook Save Chapter": {
+      "main": [[{ "node": "Data Store Logic", "type": "main", "index": 0 }]]
+    },
+    "Webhook Get Chapter": {
+      "main": [[{ "node": "Data Store Logic", "type": "main", "index": 0 }]]
+    },
+    "Webhook Save Courses": {
+      "main": [[{ "node": "Data Store Logic", "type": "main", "index": 0 }]]
+    },
+    "Webhook Get Courses": {
+      "main": [[{ "node": "Data Store Logic", "type": "main", "index": 0 }]]
+    },
+    "Data Store Logic": {
+      "main": [[{ "node": "Respond", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "versionId": "ia-app-data-store-v1",
+  "meta": { "templateCredsSetupCompleted": true }
+}

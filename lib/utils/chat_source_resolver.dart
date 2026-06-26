@@ -43,10 +43,9 @@ extension ChatSourceAnchorX on ChatSource {
     List<SpeechSegment> segments,
     List<NoteBlock> blocks,
   ) {
-    if (segmentIndex != null &&
-        segmentIndex! >= 0 &&
-        segmentIndex! < segments.length) {
-      return NoteAnchorTarget.segment(segmentIndex);
+    final normalizedIndex = _normalizedSegmentIndex(segments.length);
+    if (normalizedIndex != null) {
+      return NoteAnchorTarget.segment(normalizedIndex);
     }
 
     if (blockId != null && blocks.any((b) => b.id == blockId)) {
@@ -57,17 +56,22 @@ extension ChatSourceAnchorX on ChatSource {
     if (typeLower.contains('image') ||
         typeLower.contains('slide') ||
         typeLower.contains('block')) {
+      final slideIdx = _matchSlideIndex(blocks);
+      if (slideIdx != null) {
+        final block = _visualBlocks(blocks)[slideIdx];
+        return NoteAnchorTarget.block(block.id);
+      }
       final block = _matchBlock(blocks);
       if (block != null) return NoteAnchorTarget.block(block.id);
     }
 
-    final segIdx = _matchSegmentIndex(segments.length);
+    final segIdx = _matchSegmentIndexFromLabel(segments.length);
     if (segIdx != null) return NoteAnchorTarget.segment(segIdx);
 
     if (typeLower.contains('segment') ||
         typeLower.contains('transcript') ||
         typeLower.contains('speech')) {
-      final idx = _matchSegmentIndex(segments.length);
+      final idx = _matchSegmentIndexFromLabel(segments.length);
       if (idx != null) return NoteAnchorTarget.segment(idx);
     }
 
@@ -80,7 +84,30 @@ extension ChatSourceAnchorX on ChatSource {
     return null;
   }
 
-  int? _matchSegmentIndex(int segmentCount) {
+  /// segment_index 可能為 0-based 或誤用 1-based；以 label「第 N 段」校正
+  int? _normalizedSegmentIndex(int segmentCount) {
+    if (segmentCount == 0 || segmentIndex == null) return null;
+
+    final labelIdx = _matchSegmentIndexFromLabel(segmentCount);
+    final raw = segmentIndex!;
+
+    if (raw >= 0 && raw < segmentCount) {
+      if (labelIdx == null || labelIdx == raw) return raw;
+      // label 與 index 不一致時，以 label 為準（人類可讀的段次）
+      return labelIdx;
+    }
+
+    // 常見誤用：第 3 段卻傳 segment_index: 3（1-based）
+    if (raw >= 1 && raw <= segmentCount) {
+      final zeroBased = raw - 1;
+      if (labelIdx == null || labelIdx == zeroBased) return zeroBased;
+      return labelIdx;
+    }
+
+    return labelIdx;
+  }
+
+  int? _matchSegmentIndexFromLabel(int segmentCount) {
     if (segmentCount == 0) return null;
 
     final patterns = [
@@ -113,12 +140,46 @@ extension ChatSourceAnchorX on ChatSource {
     return null;
   }
 
+  List<NoteBlock> _visualBlocks(List<NoteBlock> blocks) {
+    final visual = blocks
+        .where(
+          (b) =>
+              b.type == NoteBlockType.image || b.type == NoteBlockType.link,
+        )
+        .toList()
+      ..sort((a, b) {
+        if (a.order != b.order) return a.order.compareTo(b.order);
+        return a.createdAt.compareTo(b.createdAt);
+      });
+    return visual;
+  }
+
+  int? _matchSlideIndex(List<NoteBlock> blocks) {
+    final visual = _visualBlocks(blocks);
+    final imageOnly =
+        visual.where((b) => b.type == NoteBlockType.image).toList();
+    if (imageOnly.isEmpty) return null;
+
+    final patterns = [
+      RegExp(r'第\s*(\d+)\s*張'),
+      RegExp(r'投影片\s*(\d+)', caseSensitive: false),
+      RegExp(r'slide\s*#?\s*(\d+)', caseSensitive: false),
+      RegExp(r'圖\s*(\d+)'),
+    ];
+
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(label);
+      if (match == null) continue;
+      final n = int.tryParse(match.group(1)!);
+      if (n == null) continue;
+      final idx = n - 1;
+      if (idx >= 0 && idx < imageOnly.length) return idx;
+    }
+    return null;
+  }
+
   NoteBlock? _matchBlock(List<NoteBlock> blocks) {
-    final visual = blocks.where(
-      (b) =>
-          b.type == NoteBlockType.image ||
-          b.type == NoteBlockType.link,
-    );
+    final visual = _visualBlocks(blocks);
     if (visual.isEmpty) return null;
 
     for (final block in visual) {

@@ -7,6 +7,10 @@ import '../models/studio_tool.dart';
 import '../theme/app_theme.dart';
 import 'notebook_markdown_body.dart';
 import '../utils/markdown_heuristics.dart';
+import '../utils/summary_parser.dart';
+import '../utils/suggested_questions.dart';
+import 'review_checklist_card.dart';
+import 'suggested_question_chips.dart';
 
 /// 中間面板的完整摘要頁（AI 產出 + 圖片與 OCR 說明）
 class ChapterSummaryPage extends StatelessWidget {
@@ -15,6 +19,9 @@ class ChapterSummaryPage extends StatelessWidget {
   final List<NoteBlock> blocks;
   final ScrollController scrollController;
   final bool isProcessing;
+  final bool hasNoteContent;
+  final String? courseName;
+  final ValueChanged<String>? onSuggestedQuestion;
 
   const ChapterSummaryPage({
     super.key,
@@ -23,6 +30,9 @@ class ChapterSummaryPage extends StatelessWidget {
     required this.blocks,
     required this.scrollController,
     this.isProcessing = false,
+    this.hasNoteContent = false,
+    this.courseName,
+    this.onSuggestedQuestion,
   });
 
   String get _title {
@@ -151,6 +161,19 @@ class ChapterSummaryPage extends StatelessWidget {
             const SizedBox(height: 16),
             for (final block in visualBlocks)
               _BlockWithDescription(block: block),
+          ],
+          ReviewChecklistCard(items: parseReviewChecklist(generatedOutput)),
+          if (onSuggestedQuestion != null) ...[
+            const SizedBox(height: 8),
+            SuggestedQuestionChips(
+              questions: buildSuggestedQuestions(
+                hasContent: hasNoteContent,
+                courseName: courseName,
+                summaryMarkdown: generatedOutput,
+              ),
+              onSelected: onSuggestedQuestion!,
+              enabled: !isProcessing,
+            ),
           ],
         ],
       ),

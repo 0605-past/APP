@@ -1,0 +1,95 @@
+{
+  "name": "IA - review-quiz",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "review-quiz",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "rq-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 300],
+      "webhookId": "ia-review-quiz"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst action = (body.action ?? 'generate').trim();\nconst context = (body.context ?? '').trim();\nconst course = (body.course_name ?? '').trim();\nconst terminology = Array.isArray(body.terminology) ? body.terminology.filter(Boolean) : [];\nconst termsHint = terminology.length ? `課程術語：${terminology.join('、')}` : '';\n\nlet systemMessage;\nlet chatInput;\n\nif (action === 'generate') {\n  if (!context) throw new Error('缺少 context（章節筆記為空）');\n  systemMessage = `你是「Intellect Archive」的複習出題助教。\n\n【任務】依學生章節筆記出 4～6 題複習題，題型混合：\n- terminology：專有名詞解釋（中英並列更佳）\n- concept：觀念理解、比較、為什麼\n- calculation：若筆記有公式/數值/演算法步驟則出計算或推導題\n- short_answer：簡答綜合題\n\n【規則】\n1. 只根據筆記出題，不捏造未出現的內容\n2. 難度適中大學課堂；每題獨立\n3. 只輸出 JSON，不要 markdown code fence，不要其他文字\n\n格式：\n{\"questions\":[{\"id\":\"q1\",\"type\":\"terminology\",\"type_label\":\"專有名詞\",\"prompt\":\"題目文字\",\"hint\":\"可選提示\"}]}`;\n  chatInput = `${course ? `【課程】${course}\\n` : ''}${termsHint ? termsHint + '\\n' : ''}\\n【章節筆記】\\n${context}`;\n} else {\n  const userAnswer = (body.user_answer ?? '').trim();\n  const q = body.question ?? {};\n  if (!context) throw new Error('缺少 context');\n  if (!userAnswer) throw new Error('缺少 user_answer');\n  systemMessage = `你是複習評分助教。依【章節筆記】判斷學生是否真正理解。\n\n【評分原則】\n1. 意思正確即可，不必逐字相同；部分正確給 40～70 分並指出缺口\n2. 完全錯誤或離題給低分，但仍要友善解釋\n3. 只輸出 JSON，不要 markdown code fence\n\n格式：\n{\"score\":85,\"understood\":true,\"feedback\":\"一句總評\",\"gaps\":[\"可能不熟之處\"],\"explanation\":\"詳細說明正確答案、與學生答案的差異、如何補強\"}`;\n  chatInput = `${course ? `【課程】${course}\\n` : ''}${termsHint ? termsHint + '\\n' : ''}\\n【章節筆記】\\n${context}\\n\\n【題型】${q.type_label ?? q.type ?? ''}\\n【題目】${q.prompt ?? ''}\\n\\n【學生答案】\\n${userAnswer}`;\n}\n\nreturn [{ json: { chatInput, systemMessage, action } }];"
+      },
+      "id": "rq-build",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "systemMessage": "={{ $json.systemMessage }}"
+        }
+      },
+      "id": "rq-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.8,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-2.5-flash",
+        "options": {
+          "temperature": 0.35
+        }
+      },
+      "id": "rq-gemini",
+      "name": "Gemini 2.5 Flash",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [460, 520],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = ($input.first().json.output ?? '').trim();\nif (!raw) throw new Error('Gemini 回傳空白');\n\nconst action = $('Build Prompt').first().json.action;\nconst start = raw.indexOf('{');\nconst end = raw.lastIndexOf('}');\nif (start < 0 || end <= start) throw new Error('AI 未回傳 JSON');\n\nlet parsed;\ntry {\n  parsed = JSON.parse(raw.slice(start, end + 1));\n} catch (e) {\n  throw new Error('無法解析 AI JSON: ' + e.message);\n}\n\nif (action === 'generate') {\n  const questions = Array.isArray(parsed.questions) ? parsed.questions : [];\n  return [{ json: { questions } }];\n}\n\nreturn [{ json: parsed }];"
+      },
+      "id": "rq-format",
+      "name": "Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "rq-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [920, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Build Prompt", "type": "main", "index": 0 }]] },
+    "Build Prompt": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
+    "AI Agent": { "main": [[{ "node": "Format Response", "type": "main", "index": 0 }]] },
+    "Format Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Gemini 2.5 Flash": {
+      "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "active": false,
+  "meta": { "templateCredsSetupCompleted": false }
+}

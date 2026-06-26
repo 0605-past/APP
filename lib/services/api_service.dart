@@ -2,10 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import '../models/chapter.dart';
+import '../models/course.dart';
 import '../models/speech_segment.dart';
 import '../models/note_block.dart';
 import '../models/chapter_question_result.dart';
 import '../models/chat_source.dart';
+import '../models/review_question.dart';
 import '../models/studio_tool.dart';
 
 /// API 服務層 - 集中管理所有網路請求
@@ -253,8 +255,12 @@ class ApiService {
     }
   }
 
-  /// 儲存章節內容（n8n → Google Sheets）
-  Future<bool> saveChapterContent(Chapter chapter) async {
+  /// 儲存章節內容（n8n 本機靜態儲存）
+  Future<bool> saveChapterContent(
+    Chapter chapter, {
+    String? chapterName,
+    ChapterMode? chapterMode,
+  }) async {
     try {
       final url = Uri.parse('$_baseUrl/webhook/save-chapter-content');
       final response = await http.post(
@@ -263,6 +269,8 @@ class ApiService {
         body: jsonEncode({
           'chapter_id': chapter.id,
           'course_name': chapter.courseName,
+          'chapter_name': chapterName ?? '',
+          'chapter_mode': chapterMode?.name ?? '',
           'segments': chapter.segments.map((e) => e.toJson()).toList(),
           'blocks': chapter.blocks
               .map((e) => e.toJson(includeBinary: false))
@@ -280,6 +288,44 @@ class ApiService {
     } catch (e) {
       debugPrint('Error saving chapter: $e');
       rethrow;
+    }
+  }
+
+  /// 儲存課程目錄（含章節列表）至 n8n
+  Future<bool> saveCourses(List<Course> courses) async {
+    try {
+      final url = Uri.parse('$_baseUrl/webhook/save-courses');
+      final response = await http.post(
+        url,
+        headers: {"Content-Type": "application/json; charset=utf-8"},
+        body: jsonEncode({
+          'courses': courses.map((c) => c.toJson()).toList(),
+        }),
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('Error saving courses: $e');
+      return false;
+    }
+  }
+
+  /// 從 n8n 還原課程目錄
+  Future<List<Course>> getCourses() async {
+    try {
+      final url = Uri.parse('$_baseUrl/webhook/get-courses');
+      final response = await http.get(url);
+      if (response.statusCode != 200) return [];
+
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      if (data is! Map<String, dynamic>) return [];
+
+      final list = data['courses'] as List<dynamic>? ?? [];
+      return list
+          .map((e) => Course.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      debugPrint('Error loading courses: $e');
+      return [];
     }
   }
 
@@ -530,5 +576,113 @@ class ApiService {
       debugPrint('Studio tool ${tool.webhook} error: $e');
       rethrow;
     }
+  }
+
+  /// 依章節筆記產生複習測驗題
+  Future<List<ReviewQuestion>> generateReviewQuiz({
+    required String chapterId,
+    required String context,
+    String? courseName,
+    List<String> terminology = const [],
+  }) async {
+    try {
+      final response = await _postJson('review-quiz', {
+        'action': 'generate',
+        'chapter_id': chapterId,
+        'context': context,
+        'course_name': courseName ?? '',
+        'terminology': terminology,
+      });
+
+      if (response.statusCode == 404) {
+        throw Exception(
+          'n8n 尚未建立 review-quiz 工作流\n'
+          '請匯入 n8n/workflows/ia-review-quiz.json 並啟用',
+        );
+      }
+
+      if (response.statusCode != 200) {
+        throw Exception(_parseErrorBody(response, '產生複習題'));
+      }
+
+      final parsed = _parseJsonMap(response);
+      final raw = parsed['questions'];
+      if (raw is! List || raw.isEmpty) {
+        throw Exception('AI 未產生題目，請確認章節有足夠筆記內容');
+      }
+
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(ReviewQuestion.fromJson)
+          .where((q) => q.prompt.isNotEmpty)
+          .toList();
+    } catch (e) {
+      debugPrint('generateReviewQuiz error: $e');
+      rethrow;
+    }
+  }
+
+  /// AI 檢查單題答案
+  Future<ReviewCheckResult> checkReviewAnswer({
+    required String context,
+    required ReviewQuestion question,
+    required String userAnswer,
+    String? courseName,
+    List<String> terminology = const [],
+  }) async {
+    try {
+      final response = await _postJson('review-quiz', {
+        'action': 'check',
+        'context': context,
+        'course_name': courseName ?? '',
+        'terminology': terminology,
+        'user_answer': userAnswer,
+        'question': {
+          'id': question.id,
+          'type': question.type.apiValue,
+          'type_label': question.typeLabel,
+          'prompt': question.prompt,
+        },
+      });
+
+      if (response.statusCode == 404) {
+        throw Exception('n8n 尚未建立 review-quiz 工作流');
+      }
+
+      if (response.statusCode != 200) {
+        throw Exception(_parseErrorBody(response, '檢查答案'));
+      }
+
+      return ReviewCheckResult.fromJson(_parseJsonMap(response));
+    } catch (e) {
+      debugPrint('checkReviewAnswer error: $e');
+      rethrow;
+    }
+  }
+
+  Map<String, dynamic> _parseJsonMap(http.Response response) {
+    final rawBody = _normalizeRawBody(utf8.decode(response.bodyBytes));
+    var parsed = _tryParseJson(rawBody);
+    if (parsed is String) {
+      final inner = _tryParseJson(parsed);
+      if (inner != null) parsed = inner;
+    }
+    if (parsed is Map<String, dynamic>) return parsed;
+    if (parsed is List &&
+        parsed.isNotEmpty &&
+        parsed.first is Map<String, dynamic>) {
+      return parsed.first as Map<String, dynamic>;
+    }
+    throw Exception('無法解析伺服器回應');
+  }
+
+  String _parseErrorBody(http.Response response, String label) {
+    final rawBody = _normalizeRawBody(utf8.decode(response.bodyBytes));
+    if (rawBody.isEmpty) return '$label 失敗 (HTTP ${response.statusCode})';
+    final parsed = _tryParseJson(rawBody);
+    if (parsed is Map && parsed['message'] != null) {
+      return _formatApiError(label, parsed['message'].toString());
+    }
+    return _formatApiError(label, rawBody);
   }
 }

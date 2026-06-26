@@ -1,6 +1,6 @@
 {
-    "name": "intellect_archive_app",
-    "short_name": "intellect_archive_app",
+    "name": "智慧課堂筆記",
+    "short_name": "智慧課堂筆記",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

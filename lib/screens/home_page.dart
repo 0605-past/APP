@@ -33,6 +33,14 @@ class _HomePageState extends State<HomePage> {
     try {
       await _store.ensureLoaded().timeout(const Duration(seconds: 8));
       await _recentStore.load().timeout(const Duration(seconds: 3));
+      if (_store.restoredFromCloud && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('已從雲端還原課程目錄（本機快取為空時）'),
+          ),
+        );
+        _store.clearRestoredFromCloudFlag();
+      }
     } catch (e, st) {
       debugPrint('HomePage bootstrap error: $e\n$st');
     } finally {
@@ -206,16 +214,7 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: const [
-            Text('Intellect Archive', style: TextStyle(fontSize: 18)),
-            Text(
-              '智慧課堂筆記工作台',
-              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-            ),
-          ],
-        ),
+        title: const Text('智慧課堂筆記工作台'),
         actions: [
           IconButton(
             tooltip: '直接進入編輯器',

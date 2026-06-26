@@ -6,6 +6,8 @@ import '../theme/app_theme.dart';
 import 'chat_bubble.dart';
 import 'collapsible_side_panel.dart';
 import 'studio_tool_card.dart';
+import 'suggested_question_chips.dart';
+import '../utils/suggested_questions.dart';
 
 enum _PanelTab { studio, chat }
 
@@ -28,6 +30,9 @@ class StudioPanel extends StatefulWidget {
   final VoidCallback? onOpenNotebookPage;
   final ValueChanged<ChatSource>? onSourceTap;
   final bool hasCenterSummary;
+  final String? courseName;
+  final String? summaryMarkdown;
+  final ValueChanged<String>? onSuggestedQuestion;
 
   const StudioPanel({
     super.key,
@@ -48,6 +53,9 @@ class StudioPanel extends StatefulWidget {
     this.onOpenNotebookPage,
     this.onSourceTap,
     this.hasCenterSummary = false,
+    this.courseName,
+    this.summaryMarkdown,
+    this.onSuggestedQuestion,
   });
 
   static const double expandedWidth = 400;
@@ -322,6 +330,18 @@ class _StudioPanelState extends State<StudioPanel> {
                   height: 1.6,
                 ),
               ),
+              if (widget.onSuggestedQuestion != null) ...[
+                const SizedBox(height: 18),
+                SuggestedQuestionChips(
+                  questions: buildSuggestedQuestions(
+                    hasContent: widget.hasContent,
+                    courseName: widget.courseName,
+                    summaryMarkdown: widget.summaryMarkdown,
+                  ),
+                  onSelected: widget.onSuggestedQuestion!,
+                  enabled: !widget.isProcessing,
+                ),
+              ],
             ],
           ),
         ),

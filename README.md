@@ -1,6 +1,6 @@
 # intellect_archive_app
 
-**版本：v_2**
+**版本：v_3**
 
 **Intellect Archive — 智慧課堂筆記與多模態問答系統**
 

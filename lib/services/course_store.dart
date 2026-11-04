@@ -5,9 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/course.dart';
-import 'api_service.dart';
+import 'cloud_data_service.dart';
 
-/// 全域課程資料，供首頁、章節頁、智慧編輯器共用
+/// 全域課程資料：本機快取 + Supabase 雲端（依登入使用者隔離）
 class CourseStore extends ChangeNotifier {
   CourseStore._();
   static final CourseStore instance = CourseStore._();
@@ -16,7 +16,7 @@ class CourseStore extends ChangeNotifier {
   bool _loaded = false;
   bool _restoredFromCloud = false;
   Future<void>? _loadFuture;
-  final ApiService _api = ApiService();
+  final CloudDataService _cloud = CloudDataService.instance;
 
   final List<Course> courses = [];
 
@@ -24,6 +24,29 @@ class CourseStore extends ChangeNotifier {
   bool get restoredFromCloud => _restoredFromCloud;
 
   void clearRestoredFromCloudFlag() => _restoredFromCloud = false;
+
+  /// 登入後依目前使用者重載
+  Future<void> reloadForUser() async {
+    _loaded = false;
+    _loadFuture = null;
+    courses.clear();
+    await ensureLoaded();
+  }
+
+  /// 登出時清空記憶體與本機課程快取（不刪雲端）
+  Future<void> clearForLogout() async {
+    courses.clear();
+    _loaded = false;
+    _loadFuture = null;
+    _restoredFromCloud = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_storageKey);
+    } catch (e) {
+      debugPrint('CourseStore clearForLogout: $e');
+    }
+    notifyListeners();
+  }
 
   Future<void> ensureLoaded() async {
     if (_loaded) return;
@@ -33,7 +56,23 @@ class CourseStore extends ChangeNotifier {
 
   Future<void> _loadInternal() async {
     try {
-      await _loadFromDisk().timeout(const Duration(seconds: 8));
+      // 已登入：以雲端為準
+      if (_cloud.isAvailable) {
+        await _restoreFromCloud();
+        if (courses.isNotEmpty) {
+          await _persist(syncCloud: false);
+        } else {
+          // 雲端空：嘗試本機匯入一次
+          await _loadFromDisk();
+          if (courses.isNotEmpty) {
+            await _cloud.upsertCourses(List<Course>.from(courses));
+            _restoredFromCloud = false;
+            debugPrint('CourseStore migrated ${courses.length} local course(s) to cloud');
+          }
+        }
+      } else {
+        await _loadFromDisk().timeout(const Duration(seconds: 8));
+      }
     } catch (e, st) {
       debugPrint('CourseStore ensureLoaded error: $e\n$st');
     } finally {
@@ -59,21 +98,19 @@ class CourseStore extends ChangeNotifier {
         courses.clear();
       }
     }
-
-    if (courses.isEmpty) {
-      await _restoreFromCloud();
-    }
   }
 
   Future<void> _restoreFromCloud() async {
     try {
-      final fromCloud = await _api.getCourses().timeout(const Duration(seconds: 5));
-      if (fromCloud.isEmpty) return;
-
-      courses.addAll(fromCloud);
-      _restoredFromCloud = true;
-      await _persist(syncCloud: false);
-      debugPrint('CourseStore restored ${courses.length} course(s) from cloud');
+      final fromCloud =
+          await _cloud.fetchCourses().timeout(const Duration(seconds: 10));
+      courses
+        ..clear()
+        ..addAll(fromCloud);
+      if (fromCloud.isNotEmpty) {
+        _restoredFromCloud = true;
+      }
+      debugPrint('CourseStore loaded ${courses.length} course(s) from Supabase');
     } catch (e) {
       debugPrint('CourseStore cloud restore failed: $e');
     }
@@ -87,7 +124,7 @@ class CourseStore extends ChangeNotifier {
         _storageKey,
         jsonEncode(courses.map((c) => c.toJson()).toList()),
       );
-      if (syncCloud) {
+      if (syncCloud && _cloud.isAvailable) {
         unawaited(_syncToCloud());
       }
     } catch (e) {
@@ -97,7 +134,7 @@ class CourseStore extends ChangeNotifier {
 
   Future<void> _syncToCloud() async {
     try {
-      await _api.saveCourses(courses);
+      await _cloud.upsertCourses(List<Course>.from(courses));
     } catch (e) {
       debugPrint('CourseStore cloud sync failed: $e');
     }
@@ -137,6 +174,13 @@ class CourseStore extends ChangeNotifier {
     );
     courses.add(course);
     await _persist();
+    if (_cloud.isAvailable) {
+      try {
+        await _cloud.upsertCourse(course);
+      } catch (e) {
+        debugPrint('upsertCourse failed: $e');
+      }
+    }
     notifyListeners();
     return course;
   }
@@ -145,6 +189,13 @@ class CourseStore extends ChangeNotifier {
     if (index < 0 || index >= courses.length) return;
     courses[index] = updated.copyWith(updatedAt: DateTime.now());
     await _persist();
+    if (_cloud.isAvailable) {
+      try {
+        await _cloud.upsertCourse(courses[index]);
+      } catch (e) {
+        debugPrint('upsertCourse failed: $e');
+      }
+    }
     notifyListeners();
   }
 
@@ -156,8 +207,16 @@ class CourseStore extends ChangeNotifier {
 
   Future<void> removeCourseAt(int index) async {
     if (index < 0 || index >= courses.length) return;
+    final id = courses[index].id;
     courses.removeAt(index);
     await _persist();
+    if (_cloud.isAvailable) {
+      try {
+        await _cloud.deleteCourse(id);
+      } catch (e) {
+        debugPrint('deleteCourse failed: $e');
+      }
+    }
     notifyListeners();
   }
 
@@ -176,6 +235,13 @@ class CourseStore extends ChangeNotifier {
     );
     course.chapters.add(chapter);
     await _persist();
+    if (_cloud.isAvailable) {
+      try {
+        await _cloud.upsertCourse(course);
+      } catch (e) {
+        debugPrint('upsertCourse after addChapter failed: $e');
+      }
+    }
     notifyListeners();
     return chapter;
   }
@@ -198,6 +264,14 @@ class CourseStore extends ChangeNotifier {
     if (course == null) return;
     course.chapters.removeWhere((c) => c.id == chapterId);
     await _persist();
+    if (_cloud.isAvailable) {
+      try {
+        await _cloud.upsertCourse(course);
+        await _cloud.deleteChapterContent(chapterId);
+      } catch (e) {
+        debugPrint('removeChapter cloud failed: $e');
+      }
+    }
     notifyListeners();
   }
 
@@ -220,6 +294,13 @@ class CourseStore extends ChangeNotifier {
       lastEditedAt: DateTime.now(),
     );
     await _persist();
+    if (_cloud.isAvailable) {
+      try {
+        await _cloud.upsertCourse(course);
+      } catch (e) {
+        debugPrint('updateChapter cloud failed: $e');
+      }
+    }
     notifyListeners();
     return true;
   }

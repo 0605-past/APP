@@ -2,10 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/course.dart';
+import '../services/auth_service.dart';
 import '../services/course_store.dart';
 import '../services/recent_session_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/course_navigation.dart';
+import '../utils/web_port_hint.dart';
 import '../widgets/course_create_wizard.dart';
 import 'course_detail_page.dart';
 import 'editor_screen.dart';
@@ -33,10 +35,15 @@ class _HomePageState extends State<HomePage> {
     try {
       await _store.ensureLoaded().timeout(const Duration(seconds: 8));
       await _recentStore.load().timeout(const Duration(seconds: 3));
+      // 本機「繼續上課」若不屬於目前帳號的課程，清掉（避免上一帳號殘留）
+      final recent = _recentStore.session;
+      if (recent != null && _store.findCourseById(recent.courseId) == null) {
+        await _recentStore.clear();
+      }
       if (_store.restoredFromCloud && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('已從雲端還原課程目錄（本機快取為空時）'),
+            content: Text('已從雲端載入你的課程'),
           ),
         );
         _store.clearRestoredFromCloudFlag();
@@ -45,6 +52,7 @@ class _HomePageState extends State<HomePage> {
       debugPrint('HomePage bootstrap error: $e\n$st');
     } finally {
       if (mounted) setState(() => _loading = false);
+      if (mounted) showWebPortHintIfNeeded(context);
     }
   }
 
@@ -214,8 +222,21 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text('智慧課堂筆記工作台'),
+        title: const Text('智慧課堂筆記'),
         actions: [
+          if (AuthService.instance.email != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Text(
+                  AuthService.instance.email!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
+            ),
           IconButton(
             tooltip: '直接進入編輯器',
             icon: const Icon(Icons.dashboard_customize_outlined),
@@ -224,6 +245,13 @@ class _HomePageState extends State<HomePage> {
                 context,
                 MaterialPageRoute(builder: (context) => const SpeechEditorScreen()),
               );
+            },
+          ),
+          IconButton(
+            tooltip: '登出',
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              await AuthService.instance.signOut();
             },
           ),
           const SizedBox(width: 8),

@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import '../models/note_block.dart';
 import '../theme/app_theme.dart';
+import '../utils/note_image_bytes.dart';
 
 class NoteBlockCard extends StatelessWidget {
   final NoteBlock block;
@@ -115,25 +115,39 @@ class NoteBlockCard extends StatelessWidget {
   }
 
   Widget _buildImagePreview() {
-    if (block.content.isEmpty) return const SizedBox.shrink();
-
-    try {
-      final bytes = base64Decode(block.content);
-      return GestureDetector(
-        onTap: onTapImage,
-        child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(9)),
-          child: Image.memory(
-            Uint8List.fromList(bytes),
-            height: 120,
-            width: double.infinity,
-            fit: BoxFit.cover,
-          ),
-        ),
-      );
-    } catch (_) {
+    if (block.content.isEmpty &&
+        (block.storageUrl == null || block.storageUrl!.isEmpty)) {
       return const SizedBox.shrink();
     }
+
+    return FutureBuilder<Uint8List?>(
+      future: resolveNoteImageBytes(block),
+      builder: (context, snap) {
+        final bytes = snap.data;
+        if (bytes == null || bytes.isEmpty) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return const SizedBox(
+              height: 80,
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            );
+          }
+          return const SizedBox.shrink();
+        }
+        return GestureDetector(
+          onTap: onTapImage,
+          child: ClipRRect(
+            borderRadius:
+                const BorderRadius.vertical(bottom: Radius.circular(9)),
+            child: Image.memory(
+              bytes,
+              height: 120,
+              width: double.infinity,
+              fit: BoxFit.cover,
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildExtractedText() {

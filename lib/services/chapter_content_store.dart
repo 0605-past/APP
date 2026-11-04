@@ -98,7 +98,19 @@ class ChapterContentStore {
             if (e.value != null) e.key: e.value!.toIso8601String(),
         },
       };
-      await prefs.setString(_storageKey, jsonEncode(payload));
+      final encoded = jsonEncode(payload);
+      final ok = await prefs.setString(_storageKey, encoded);
+      if (ok) return;
+
+      debugPrint('ChapterContentStore persist full payload failed, retry without binary');
+      final lite = <String, dynamic>{
+        'chapters': {
+          for (final e in _cache.entries)
+            e.key: e.value.toJson(includeBinary: false),
+        },
+        'cloud_synced_at': payload['cloud_synced_at'],
+      };
+      await prefs.setString(_storageKey, jsonEncode(lite));
     } catch (e) {
       debugPrint('ChapterContentStore persist error: $e');
     }

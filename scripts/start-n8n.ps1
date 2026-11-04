@@ -4,10 +4,12 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 
 $env:IA_PROJECT_ROOT = $root
-$env:N8N_HOST = 'localhost'
+# Bind IPv4 so http://127.0.0.1:5678 and localhost both work
+$env:N8N_HOST = '127.0.0.1'
 $env:N8N_PORT = '5678'
 $env:N8N_PROTOCOL = 'http'
-$env:WEBHOOK_URL = 'http://localhost:5678/'
+$env:N8N_EDITOR_BASE_URL = 'http://127.0.0.1:5678/'
+$env:N8N_WEBHOOK_URL = 'http://127.0.0.1:5678/'
 $env:GENERIC_TIMEZONE = 'Asia/Taipei'
 $env:TZ = 'Asia/Taipei'
 $env:N8N_CORS_ORIGIN = '*'
@@ -35,8 +37,25 @@ function Import-LocalEnvFile {
     }
 }
 
+function Resolve-N8nLauncher {
+    # Prefer .cmd to avoid PowerShell ExecutionPolicy blocking n8n.ps1
+    $cmd = Get-Command n8n.cmd -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return @{ Mode = 'global'; Path = $cmd.Source }
+    }
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($npm) {
+        $candidate = Join-Path (Split-Path $npm.Source -Parent) 'n8n.cmd'
+        if (Test-Path $candidate) {
+            return @{ Mode = 'global'; Path = $candidate }
+        }
+    }
+    return @{ Mode = 'npx'; Path = $null }
+}
+
 $envFile = Join-Path $root 'config\local.env'
 Import-LocalEnvFile -Path $envFile
+$n8n = Resolve-N8nLauncher
 
 Write-Host ''
 Write-Host '========================================'
@@ -46,18 +65,36 @@ Write-Host ''
 Write-Host "Project: $root"
 if (-not $env:GEMINI_API_KEY) {
     Write-Host '[WARN] GEMINI_API_KEY is not set.'
-    Write-Host "       Expected file: $envFile"
-    Write-Host '       Add: GEMINI_API_KEY=your-key-here'
+    Write-Host "       Edit config\local.env and add your API key."
+    Write-Host '       AI workflows may fail; chapter read/write still works.'
 } else {
     $masked = $env:GEMINI_API_KEY.Substring(0, [Math]::Min(8, $env:GEMINI_API_KEY.Length)) + '...'
     Write-Host "[OK] GEMINI_API_KEY loaded ($masked)"
 }
+
+if ($n8n.Mode -eq 'global') {
+    Write-Host "[OK] Using installed n8n (fast start)"
+    Write-Host "     $($n8n.Path)"
+} else {
+    Write-Host '[INFO] Using npx (slower: downloads/checks packages each time)'
+    Write-Host '       One-time fix for faster starts:'
+    Write-Host '       npm.cmd install -g n8n'
+}
+
 Write-Host ''
 Write-Host 'Starting n8n...'
-Write-Host 'Browser: http://localhost:5678'
+Write-Host 'Browser: http://127.0.0.1:5678'
+Write-Host 'If you see "Cannot GET /", wait 20-30s then press F5.'
 Write-Host 'DO NOT close this window'
 Write-Host '========================================'
 Write-Host ''
 
-Start-Job { Start-Sleep 6; Start-Process 'http://localhost:5678' } | Out-Null
-npx --yes n8n
+# Open browser after UI has more time to load (newer n8n is slow)
+Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'timeout /t 15 /nobreak >nul && start http://127.0.0.1:5678' -WindowStyle Hidden
+
+if ($n8n.Mode -eq 'global') {
+    & $n8n.Path
+} else {
+    # Pin a known-good line if global install is missing
+    & npx.cmd --yes n8n@2.31.5
+}

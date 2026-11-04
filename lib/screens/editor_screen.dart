@@ -23,6 +23,7 @@ import '../widgets/course_create_wizard.dart';
 import '../widgets/chapter_create_wizard.dart';
 import '../utils/chapter_markdown_export.dart';
 import '../utils/file_download.dart';
+import '../utils/web_port_hint.dart';
 import '../services/recent_session_store.dart';
 
 class SpeechEditorScreen extends StatefulWidget {
@@ -105,6 +106,9 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
       selectedCourse: selectedCourse,
       selectedChapter: widget.courseChapter,
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showWebPortHintIfNeeded(context);
+    });
 
     // 初始化錄音服務
     _recordingService = SpeechRecordingService(

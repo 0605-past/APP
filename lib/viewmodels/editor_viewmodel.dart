@@ -11,6 +11,8 @@ import '../models/chat_source.dart';
 import '../models/note_anchor.dart';
 import '../services/api_service.dart';
 import '../services/chapter_content_store.dart';
+import '../services/cloud_data_service.dart';
+import '../utils/chapter_content_merge.dart';
 import '../utils/transcript_formatter.dart';
 import '../utils/text_dedupe.dart';
 import '../utils/chat_source_resolver.dart';
@@ -20,6 +22,7 @@ import '../utils/markdown_heuristics.dart';
 class EditorViewModel extends ChangeNotifier {
   final ApiService _apiService;
   final ChapterContentStore _contentStore;
+  final CloudDataService _cloud = CloudDataService.instance;
 
   Chapter? _currentChapter;
   List<ChatMessage> _chatHistory = [];
@@ -34,11 +37,13 @@ class EditorViewModel extends ChangeNotifier {
   CenterPanelTab _centerTab = CenterPanelTab.notebook;
   ChapterMode _chapterMode = ChapterMode.liveLecture;
   bool _showChapterGuide = true;
+  String? _courseId;
   String? _courseName;
   String? _chapterName;
   List<String> _courseTerminology = const [];
   CourseLanguage _courseLanguage = CourseLanguage.zhTW;
   DateTime? _lastCloudSyncedAt;
+  int _loadGeneration = 0;
   final ValueNotifier<NoteAnchorTarget?> noteAnchorHighlight =
       ValueNotifier(null);
   Timer? _anchorHighlightTimer;
@@ -101,6 +106,7 @@ class EditorViewModel extends ChangeNotifier {
 
   void setCourseContext(Course? course) {
     if (course == null) return;
+    _courseId = course.id;
     _courseName = course.name;
     _courseTerminology = course.terminology;
     _courseLanguage = course.language;
@@ -155,7 +161,29 @@ class EditorViewModel extends ChangeNotifier {
     _persistLocal();
     notifyListeners();
 
+    // 背景上傳 Storage（不阻塞 OCR）
+    unawaited(_uploadImageToCloud(block.id, block.content, name));
+
     await _processBlock(block.id);
+  }
+
+  Future<void> _uploadImageToCloud(
+    String blockId,
+    String base64Data,
+    String name,
+  ) async {
+    if (!_cloud.isAvailable || _currentChapter == null) return;
+    try {
+      final path = await _cloud.uploadImageBlock(
+        chapterId: _currentChapter!.id,
+        blockId: blockId,
+        base64Data: base64Data,
+        fileName: name,
+      );
+      _updateBlock(blockId, (b) => b.copyWith(storageUrl: path));
+    } catch (e) {
+      debugPrint('Cloud image upload failed: $e');
+    }
   }
 
   /// 新增連結區塊並觸發摘要
@@ -345,13 +373,14 @@ class EditorViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 載入：本機磁碟 → 記憶體快取 → n8n（Google Sheets）
+  /// 載入：本機快取與雲端並行比對，取較完整版本
   Future<void> loadChapter(
     String chapterId,
     String courseName, {
     ChapterMode? mode,
     String? chapterName,
   }) async {
+    final generation = ++_loadGeneration;
     _isProcessing = true;
     _currentError = null;
     _chatHistory = [];
@@ -364,33 +393,46 @@ class EditorViewModel extends ChangeNotifier {
     notifyListeners();
 
     await _contentStore.ensureLoaded();
-    _lastCloudSyncedAt = _contentStore.cloudSyncedAt(chapterId);
+    if (generation != _loadGeneration) return;
 
-    final cached = _contentStore.get(chapterId);
-    if (cached != null) {
-      _currentChapter = cached.copyWith(courseName: courseName);
-      _finishChapterLoad(mode);
-      return;
-    }
-
+    final local = _contentStore.get(chapterId);
+    Chapter? remote;
     try {
-      final chapter = await _apiService.getChapterContent(chapterId);
-      _currentChapter = chapter.copyWith(courseName: courseName);
-      if (_currentChapter!.hasNoteContent) {
-        _persistLocal();
+      final fetched = await _cloud.fetchChapterContent(chapterId);
+      if (fetched != null && fetched.hasNoteContent) {
+        remote = fetched;
       }
     } catch (e) {
-      _currentError = '加載章節失敗: $e';
-      debugPrint('Error loading chapter: $e');
-      _currentChapter = Chapter(
-        id: chapterId,
-        courseName: courseName,
-        segments: [],
-        lastUpdated: DateTime.now(),
-      );
-    } finally {
-      _finishChapterLoad(mode);
+      debugPrint('Cloud chapter load failed: $e');
     }
+    if (generation != _loadGeneration) return;
+
+    _currentChapter = pickBestChapter(
+      chapterId: chapterId,
+      courseName: courseName,
+      local: local,
+      remote: remote,
+    );
+    // 合併雲端 storage_url 回本機有 base64 的區塊
+    if (remote != null && _currentChapter != null) {
+      _currentChapter = _mergeStorageUrls(_currentChapter!, remote);
+    }
+    _lastCloudSyncedAt = _contentStore.cloudSyncedAt(chapterId);
+
+    if (remote != null &&
+        local != null &&
+        chapterContentWeight(remote) > chapterContentWeight(local) + 50) {
+      _currentError = '已從雲端還原較完整的筆記（本機快取較舊或為空）';
+    } else if (remote != null && local == null && _currentChapter!.hasNoteContent) {
+      _currentError = null;
+      debugPrint('Chapter $chapterId restored from cloud');
+    }
+
+    if (_currentChapter!.hasNoteContent) {
+      _persistLocal();
+    }
+
+    _finishChapterLoad(mode);
   }
 
   void _finishChapterLoad(ChapterMode? mode) {
@@ -402,7 +444,7 @@ class EditorViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 離開編輯器：本地快取 + 同步至 Google Sheets
+  /// 離開編輯器：本地快取 + 同步至 Supabase（不覆寫較完整的雲端版本）
   Future<void> saveChapterOnExit() async {
     if (_currentChapter == null) return;
     if (_currentChapter!.segments.isEmpty && !_currentChapter!.hasNoteContent) {
@@ -411,20 +453,29 @@ class EditorViewModel extends ChangeNotifier {
     if (_isRecording) return;
 
     _persistLocal();
+    if (!await _canOverwriteCloud()) return;
+
     try {
-      await _apiService.saveChapterContent(
+      await _cloud.upsertChapterContent(
         _currentChapter!,
+        courseId: _courseId,
         chapterName: _chapterName,
         chapterMode: _chapterMode,
       );
+      // 上傳後把 storage_url 寫回本機章節
+      final refreshed = await _cloud.fetchChapterContent(_currentChapter!.id);
+      if (refreshed != null) {
+        _currentChapter = _mergeStorageUrls(_currentChapter!, refreshed);
+        _persistLocal();
+      }
       _markCloudSynced();
-      debugPrint('Auto-saved chapter ${_currentChapter!.id} to cloud');
+      debugPrint('Auto-saved chapter ${_currentChapter!.id} to Supabase');
     } catch (e) {
       debugPrint('Auto-save to cloud failed: $e');
     }
   }
 
-  /// 手動儲存至 n8n → Google Sheets
+  /// 手動儲存至 Supabase
   Future<bool> saveChapter() async {
     if (_currentChapter == null) return false;
 
@@ -433,19 +484,25 @@ class EditorViewModel extends ChangeNotifier {
     notifyListeners();
 
     try {
+      if (!await _canOverwriteCloud()) {
+        return false;
+      }
+
       _currentChapter = _currentChapter!.copyWith(lastUpdated: DateTime.now());
       _persistLocal();
-      final success = await _apiService.saveChapterContent(
+      await _cloud.upsertChapterContent(
         _currentChapter!,
+        courseId: _courseId,
         chapterName: _chapterName,
         chapterMode: _chapterMode,
       );
-      if (success) {
-        _markCloudSynced();
-      } else {
-        _currentError = '儲存失敗';
+      final refreshed = await _cloud.fetchChapterContent(_currentChapter!.id);
+      if (refreshed != null) {
+        _currentChapter = _mergeStorageUrls(_currentChapter!, refreshed);
+        _persistLocal();
       }
-      return success;
+      _markCloudSynced();
+      return true;
     } catch (e) {
       _currentError = '儲存失敗: $e';
       debugPrint('Error saving chapter: $e');
@@ -454,6 +511,57 @@ class EditorViewModel extends ChangeNotifier {
       _isProcessing = false;
       notifyListeners();
     }
+  }
+
+  /// 若雲端筆記明顯較完整，改還原雲端並跳過上傳
+  Future<bool> _canOverwriteCloud() async {
+    if (_currentChapter == null || !_currentChapter!.hasNoteContent) {
+      return false;
+    }
+    if (!_cloud.isAvailable) {
+      _currentError = '尚未登入雲端，僅已存本機快取';
+      notifyListeners();
+      return false;
+    }
+
+    try {
+      final remote = await _cloud.fetchChapterContent(_currentChapter!.id);
+      if (remote == null) return true;
+      if (!shouldSkipCloudOverwrite(local: _currentChapter!, remote: remote)) {
+        return true;
+      }
+
+      _currentChapter = _mergeStorageUrls(
+        remote.copyWith(courseName: _currentChapter!.courseName),
+        _currentChapter!,
+      );
+      _persistLocal();
+      _currentError = '雲端已有較完整筆記，已保留雲端版本（未覆寫）。';
+      notifyListeners();
+      return false;
+    } catch (e) {
+      debugPrint('Cloud overwrite check skipped: $e');
+      return true;
+    }
+  }
+
+  /// 以雲端 storage_url 補齊本機區塊（保留本機 base64 以便離線顯示）
+  Chapter _mergeStorageUrls(Chapter primary, Chapter other) {
+    final urlById = <String, String>{
+      for (final b in [...primary.blocks, ...other.blocks])
+        if (b.storageUrl != null && b.storageUrl!.isNotEmpty) b.id: b.storageUrl!,
+    };
+    if (urlById.isEmpty) return primary;
+    return primary.copyWith(
+      blocks: primary.blocks
+          .map(
+            (b) => urlById.containsKey(b.id) &&
+                    (b.storageUrl == null || b.storageUrl!.isEmpty)
+                ? b.copyWith(storageUrl: urlById[b.id])
+                : b,
+          )
+          .toList(),
+    );
   }
 
   void _markCloudSynced() {

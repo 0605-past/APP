@@ -234,6 +234,27 @@ String _normalizeParagraph(String raw) {
           content: entry.value,
           status: 'formatted',
           createdAt: now,
+          sessionId: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].sessionId
+              : null,
+          source: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].source
+              : null,
+          eventId: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].eventId
+              : null,
+          eventRevision: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].eventRevision
+              : null,
+          audioStart: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].audioStart
+              : null,
+          audioEnd: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].audioEnd
+              : null,
+          userEdited: paragraphTexts.length == oldSegments.length
+              ? oldSegments[entry.key].userEdited
+              : false,
         ),
       )
       .toList();

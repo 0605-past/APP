@@ -728,7 +728,7 @@ class EditorViewModel extends ChangeNotifier {
     _contentStore.save(_currentChapter!);
   }
 
-  void addSpeechSegment(
+  SpeechCommitAction addSpeechSegment(
     String content,
     String fullContext, {
     bool replaceLast = false,
@@ -742,12 +742,12 @@ class EditorViewModel extends ChangeNotifier {
     double? audioStart,
     double? audioEnd,
   }) {
-    if (_currentChapter == null) return;
+    if (_currentChapter == null) return SpeechCommitAction.ignore;
 
     final trimmed = content.trim();
     final segments = _currentChapter!.segments;
     // replaceLast 與 dropBefore 不再用來刪除其他事件的段落。
-    // 是否更新，只看已確認的事件識別。
+    // 同一事件也不直接當成有效修正。
     final decision = decideSpeechCommit(
       segments: segments,
       incoming: IncomingSpeechEvent(
@@ -759,7 +759,9 @@ class EditorViewModel extends ChangeNotifier {
         revision: eventRevision,
       ),
     );
-    if (decision.action == SpeechCommitAction.ignore) return;
+    if (decision.action == SpeechCommitAction.ignore) {
+      return decision.action;
+    }
 
     if (decision.action == SpeechCommitAction.update &&
         decision.targetIndex != null) {
@@ -771,14 +773,13 @@ class EditorViewModel extends ChangeNotifier {
         eventRevision: eventRevision,
         audioStart: audioStart,
         audioEnd: audioEnd,
-        asrText: trimmed,
       );
       final next = [...segments];
       next[index] = updated;
       _currentChapter = _currentChapter!.copyWith(segments: next);
       _persistLocal();
       notifyListeners();
-      return;
+      return decision.action;
     }
 
     final newSegment = SpeechSegment(
@@ -792,7 +793,6 @@ class EditorViewModel extends ChangeNotifier {
       eventRevision: eventRevision,
       audioStart: audioStart,
       audioEnd: audioEnd,
-      asrText: trimmed,
     );
 
     _currentChapter = _currentChapter!.copyWith(
@@ -801,6 +801,7 @@ class EditorViewModel extends ChangeNotifier {
 
     _persistLocal();
     notifyListeners();
+    return decision.action;
   }
 
   void setCenterTab(CenterPanelTab tab) {

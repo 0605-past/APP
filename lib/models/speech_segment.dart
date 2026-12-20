@@ -62,7 +62,6 @@ class SpeechSegment {
       if (audioStart != null) 'audioStart': audioStart,
       if (audioEnd != null) 'audioEnd': audioEnd,
       if (userEdited) 'userEdited': true,
-      if (asrText != null) 'asrText': asrText,
     };
   }
 

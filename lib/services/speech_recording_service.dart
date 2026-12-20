@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'mic_level_monitor.dart';
 import 'whisper_asr_client.dart';
@@ -35,9 +36,6 @@ class SpeechRecordingService {
   Timer? _pauseCommitTimer;
   DateTime _lastResultAt = DateTime.now();
   DateTime _lastWordsAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-  /// 兩次辨識結果間隔短於此，且字面相近 → 視為同一句的修正
-  static const Duration _reviseGap = Duration(milliseconds: 2000);
 
   /// 目前這個 Chrome 片語裡，已經提交（消化）掉的原始文字
   String _phraseCommitted = '';
@@ -355,6 +353,7 @@ class SpeechRecordingService {
     _chromeSessionId ??= 'chrome-${DateTime.now().microsecondsSinceEpoch}';
     _chromeListenRound++;
     _chromePhraseEventId = null;
+    _lastCommittedText = null;
 
     await _speechToText.listen(
       localeId: _localeId.replaceAll('_', '-'),
@@ -365,77 +364,78 @@ class SpeechRecordingService {
         partialResults: true,
         cancelOnError: false,
       ),
-      onResult: (result) {
-        if (!_isRecording || session != _activeListenSession) return;
-
-        final now = DateTime.now();
-        final gap = now.difference(_lastWordsAt);
-        _lastResultAt = now;
-        final raw = result.recognizedWords.trim();
-        if (raw.isEmpty) return;
-        _lastWordsAt = now;
-        _trace('result', raw);
-
-        // 同一個 Chrome 片語會持續變長並帶著已提交的開頭：先用「本片語已提交文字」剝除
-        var words = raw;
-        var newPhrase = false;
-        final tail = stripConsumedPhrasePrefix(raw, _phraseCommitted);
-        if (tail != null) {
-          words = tail;
-        } else {
-          newPhrase = _phraseCommitted.isNotEmpty;
-          words = _stripLeadingCommittedEcho(raw);
-        }
-        if (words.isEmpty) {
-          _trace('drop-echo', raw);
-          return;
-        }
-        if (words != raw) _trace('strip', '$raw => $words');
-
-        final previous = _currentTempText.trim();
-        // Web STT 會反覆修正同一句，勿誤判為新句
-        if (previous.isNotEmpty && !_isSameUtterance(previous, words, gap)) {
-          _commitCurrentSegment(previous);
-        }
-        // 舊片語的殘餘文字提交完才重置，避免把舊內容算進新片語
-        if (newPhrase) _phraseCommitted = '';
-
-        _currentTempText = words;
-        onTextUpdated(_currentTempText);
-        _schedulePauseCommit();
-
-        final isFinal = result.finalResult;
-        if (isFinal) {
-          _commitCurrentSegment(words);
-          return;
-        }
-
-        // 長度接近上限時，優先在句讀／轉折詞處切段，尾段留下繼續聽，避免字中間斷開
-        if (words.length >= _softCommitThreshold) {
-          final splitAt = _findSoftSplitIndex(words);
-          if (splitAt != null) {
-            final head = words.substring(0, splitAt).trim();
-            final tail = words.substring(splitAt).trim();
-            if (head.isNotEmpty) {
-              _commitCurrentSegment(head);
-              _currentTempText = tail;
-              onTextUpdated(_currentTempText);
-              if (tail.isNotEmpty) _schedulePauseCommit();
-            }
-          } else if (words.length >= _hardCommitThreshold) {
-            // 找不到句讀也太長了，才硬切；尾端留幾個字當銜接。
-            // 不重啟辨識（重啟會吃掉正在講的字），後續結果的已提交前綴由 echo 剝除處理。
-            final keep = words.length > 4 ? 4 : 0;
-            final head = words.substring(0, words.length - keep).trim();
-            final tail = keep > 0 ? words.substring(words.length - keep) : '';
-            if (head.isNotEmpty) _commitCurrentSegment(head);
-            _currentTempText = tail;
-            onTextUpdated(_currentTempText);
-            if (tail.isNotEmpty) _schedulePauseCommit();
-          }
-        }
-      },
+      onResult: (result) => _onChromeResult(result, session),
     );
+  }
+
+  void _onChromeResult(SpeechRecognitionResult result, int session) {
+    if (!_isRecording || session != _activeListenSession) return;
+
+    final now = DateTime.now();
+    final gap = now.difference(_lastWordsAt);
+    _lastResultAt = now;
+    final raw = result.recognizedWords.trim();
+    if (raw.isEmpty) return;
+    _lastWordsAt = now;
+    _trace('result', raw);
+
+    var words = raw;
+    var newPhrase = false;
+    // 只剝除完全相同的已提交前綴。相似度不能當成同一片語仍在延伸的證據。
+    final consumed = _phraseCommitted.trim();
+    final exactTail = consumed.isNotEmpty && raw.startsWith(consumed)
+        ? raw.substring(consumed.length).trim()
+        : null;
+    if (exactTail != null) {
+      words = exactTail;
+    } else {
+      newPhrase = consumed.isNotEmpty;
+      words = _stripLeadingCommittedEcho(raw);
+    }
+    if (words.isEmpty) {
+      _trace('drop-echo', raw);
+      return;
+    }
+    if (words != raw) _trace('strip', '$raw => $words');
+
+    final previous = _currentTempText.trim();
+    if (previous.isNotEmpty && !_isSameUtterance(previous, words, gap)) {
+      _commitCurrentSegment(previous);
+    }
+    if (newPhrase) _phraseCommitted = '';
+
+    _currentTempText = words;
+    onTextUpdated(_currentTempText);
+    _schedulePauseCommit();
+
+    if (result.finalResult) {
+      _commitCurrentSegment(words);
+      return;
+    }
+
+    if (words.length >= _softCommitThreshold) {
+      final splitAt = _findSoftSplitIndex(words);
+      if (splitAt != null) {
+        final head = words.substring(0, splitAt).trim();
+        final rest = words.substring(splitAt).trim();
+        if (head.isNotEmpty) {
+          _commitCurrentSegment(head);
+          _currentTempText = rest;
+          onTextUpdated(_currentTempText);
+          if (rest.isNotEmpty) _schedulePauseCommit();
+        }
+      } else if (words.length >= _hardCommitThreshold) {
+        final keep = words.length > 4 ? 4 : 0;
+        final head = words.substring(0, words.length - keep).trim();
+        final rest = keep > 0 ? words.substring(words.length - keep) : '';
+        if (head.isNotEmpty) {
+          _commitCurrentSegment(head);
+          _currentTempText = rest;
+          onTextUpdated(_currentTempText);
+          if (rest.isNotEmpty) _schedulePauseCommit();
+        }
+      }
+    }
   }
 
   /// 在後半段找最適合切段的位置；找不到則回傳 null
@@ -473,27 +473,15 @@ class SpeechRecordingService {
     final sameListenPhrase =
         _chromePhraseEventId != null && _chromePhraseRound == _chromeListenRound;
     if (_lastCommittedText != null && sameListenPhrase) {
-      // 同一輪聽寫裡，只有完全相同或目前片語的前後綴延伸，才更新原事件。
-      // 相似但不同的句子另開新事件，避免在寫入決策前被覆蓋。
-      final previous = _lastCommittedText!;
-      final sameText = trimmed == previous;
-      final extendsPrevious =
-          trimmed.startsWith(previous) && trimmed.length > previous.length;
-      final shorterPrefix =
-          previous.startsWith(trimmed) && previous.length > trimmed.length;
-      if (sameText || extendsPrevious || shorterPrefix) {
+      // 同一輪聽寫裡，只有完全相同的重送才沿用原事件。
+      // 前後綴延伸、相似度與 App 流水號都不是可靠更新證據。
+      if (trimmed == _lastCommittedText) {
         _pauseCommitTimer?.cancel();
-        if (!shorterPrefix) {
-          _lastCommittedText = trimmed;
-          _lastCommittedAt = DateTime.now();
-          _replaceLastLine(trimmed);
-          _emitChromeCommit(trimmed, eventId: _chromePhraseEventId);
-        }
+        _emitChromeCommit(trimmed, eventId: _chromePhraseEventId);
         _clearLiveText();
         return;
       }
 
-      // 多段重述與斷尾不再刪除前面的段落。完整句另外寫入，避免誤刪其他事件。
       final collapse = findRecentCollapseCount(_freshLineTexts(), trimmed);
       final merged = _mergeContinuation(_lastCommittedText!, trimmed);
       if (collapse > 0 || merged != null) {
@@ -537,17 +525,6 @@ class SpeechRecordingService {
       fresh.insert(0, line.text);
     }
     return fresh;
-  }
-
-  void _replaceLastLine(String text, {int drop = 0}) {
-    if (_recentLines.isEmpty) {
-      _recentLines.add((text: text, at: DateTime.now()));
-      return;
-    }
-    for (var i = 0; i < drop && _recentLines.length > 1; i++) {
-      _recentLines.removeAt(_recentLines.length - 2);
-    }
-    _recentLines[_recentLines.length - 1] = (text: text, at: DateTime.now());
   }
 
   /// 若新片段像是上一段被切斷的尾巴，合併後回傳；否則 null
@@ -622,33 +599,12 @@ class SpeechRecordingService {
 
   /// 判斷新辨識結果是否仍在修正同一句（而非開始下一句）
   bool _isSameUtterance(String previous, String next, Duration gap) {
+    // gap 保留給呼叫端，但不再用時間相近或文字相似判斷同一句。
     if (previous == next) return true;
+    // 只把同一句的前後綴延伸當成還在修正。相似但不同的句子先提交前一句。
     if (next.startsWith(previous) || previous.startsWith(next)) return true;
-    // 新結果把舊的整段包進去（例如「什麼」→「第一次護士是什麼」），是同一句的延伸
     if (previous.length >= 2 && next.contains(previous)) return true;
-    // 很快接連到達、長度與字面都相近：Chrome 還在改同一句（前幾個字被改掉也算）
-    if (gap < _reviseGap) {
-      final minL = previous.length < next.length ? previous.length : next.length;
-      final maxL = previous.length > next.length ? previous.length : next.length;
-      if (minL >= 4 &&
-          minL / maxL >= 0.5 &&
-          textSimilarityRatio(previous, next) >= 0.4) {
-        return true;
-      }
-    }
-    if (isNearDuplicateText(previous, next)) return true;
-    if (isLikelySttRevision(previous, next)) return true;
-
-    final minLen = previous.length < next.length
-        ? previous.length
-        : next.length;
-    if (minLen < 2) return false;
-
-    var prefix = 0;
-    while (prefix < minLen && previous[prefix] == next[prefix]) {
-      prefix++;
-    }
-    return prefix >= minLen * 0.55;
+    return false;
   }
 
   /// 句間停頓後自動存檔（Web 上 finalResult 恆為 false）
@@ -833,6 +789,55 @@ class SpeechRecordingService {
     if (_chromeListenRound == 0) _chromeListenRound = 1;
     _commitCurrentSegment(words);
   }
+
+  /// 測試入口：開始一輪可注入回呼的 Chrome 聽寫，不開麥克風。
+  void beginChromeSessionForTest() {
+    _isRecording = true;
+    _isManuallyStopped = false;
+    _activeListenSession = 1;
+    _chromeSessionId = 'chrome-test';
+    _chromeListenRound = 1;
+    _chromePhraseEventId = null;
+    _currentTempText = '';
+    _lastCommittedText = null;
+    _phraseCommitted = '';
+    _recentLines.clear();
+  }
+
+  /// 測試入口：走正式 Chrome 回呼處理。
+  void handleChromeResultForTest(String words, {bool finalResult = false}) {
+    _onChromeResult(
+      SpeechRecognitionResult(
+        [SpeechRecognitionWords(words, SpeechRecognitionWords.missingConfidence)],
+        finalResult,
+      ),
+      _activeListenSession,
+    );
+  }
+
+  /// 測試入口：走正式停頓定稿。
+  void flushChromePauseForTest() => _flushSessionBeforeRestart();
+
+  /// 測試入口：模擬聽寫重啟後的新輪次。
+  void restartChromeListenForTest() {
+    _flushSessionBeforeRestart();
+    _chromeListenRound++;
+    _chromePhraseEventId = null;
+    _lastCommittedText = null;
+    _phraseCommitted = '';
+    _activeListenSession++;
+  }
+
+  /// 測試入口：停止前先提交尚未寫入的預覽。
+  void stopChromeForTest() {
+    _flushSessionBeforeRestart();
+    _isRecording = false;
+    _isManuallyStopped = true;
+    _currentTempText = '';
+  }
+
+  String? get chromePhraseEventIdForTest => _chromePhraseEventId;
+  int get chromeListenRoundForTest => _chromeListenRound;
 
   void dispose() {
     _asrTimer?.cancel();

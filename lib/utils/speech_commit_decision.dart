@@ -11,6 +11,10 @@ class IncomingSpeechEvent {
   final String? eventId;
   final int? revision;
 
+  /// 只有來源提供可靠且明確的片語更新證據時才為 true。
+  /// App 自行產生的流水號與文字相似度都不能把這個值設成 true。
+  final bool reliableUpdate;
+
   const IncomingSpeechEvent({
     required this.text,
     this.isFinal = true,
@@ -18,6 +22,7 @@ class IncomingSpeechEvent {
     this.source,
     this.eventId,
     this.revision,
+    this.reliableUpdate = false,
   });
 
   bool get hasConfirmedEvent =>
@@ -38,8 +43,8 @@ class SpeechCommitDecision {
 
 /// 依事件身分決定新增、更新、忽略或保留衝突。
 ///
-/// 沒有場次、來源與事件識別碼時，不因文字相同或相似而捨棄。
-/// 相鄰段號與時間不在此函式中單獨觸發刪除。
+/// 同一事件不代表新文字必然是有效修正。
+/// 沒有可靠版本或可靠更新證據時，不同文字保留衝突。
 SpeechCommitDecision decideSpeechCommit({
   required List<SpeechSegment> segments,
   required IncomingSpeechEvent incoming,
@@ -50,6 +55,9 @@ SpeechCommitDecision decideSpeechCommit({
   }
 
   if (!incoming.hasConfirmedEvent) {
+    if (segments.any((segment) => segment.content.trim() == text)) {
+      return const SpeechCommitDecision(SpeechCommitAction.ignore);
+    }
     return SpeechCommitDecision(
       segments.isEmpty
           ? SpeechCommitAction.append
@@ -57,30 +65,88 @@ SpeechCommitDecision decideSpeechCommit({
     );
   }
 
-  final index = segments.indexWhere(
-    (segment) =>
-        segment.sessionId == incoming.sessionId &&
+  final matches = <int>[];
+  for (var i = 0; i < segments.length; i++) {
+    final segment = segments[i];
+    if (segment.sessionId == incoming.sessionId &&
         segment.source == incoming.source &&
-        segment.eventId == incoming.eventId,
-  );
-  if (index < 0) {
+        segment.eventId == incoming.eventId) {
+      matches.add(i);
+    }
+  }
+  if (matches.isEmpty) {
     return const SpeechCommitDecision(SpeechCommitAction.append);
   }
 
+  final alreadyPresent = matches.any(
+    (index) => segments[index].content.trim() == text,
+  );
+  if (alreadyPresent &&
+      (matches.length > 1 ||
+          segments[matches.first].userEdited ||
+          incoming.revision == null ||
+          segments[matches.first].eventRevision == null ||
+          incoming.revision == segments[matches.first].eventRevision)) {
+    return SpeechCommitDecision(
+      SpeechCommitAction.ignore,
+      targetIndex: matches.first,
+    );
+  }
+
+  if (matches.length > 1 || segments[matches.first].userEdited) {
+    return SpeechCommitDecision(
+      SpeechCommitAction.preserveConflict,
+      targetIndex: matches.first,
+    );
+  }
+
+  final index = matches.first;
   final current = segments[index];
-  if (current.userEdited) {
+  final currentRevision = current.eventRevision;
+  final incomingRevision = incoming.revision;
+
+  if (currentRevision != null && incomingRevision != null) {
+    if (incomingRevision < currentRevision) {
+      return SpeechCommitDecision(SpeechCommitAction.ignore, targetIndex: index);
+    }
+    if (incomingRevision == currentRevision) {
+      if (current.content.trim() == text) {
+        return SpeechCommitDecision(
+          SpeechCommitAction.ignore,
+          targetIndex: index,
+        );
+      }
+      return SpeechCommitDecision(
+        SpeechCommitAction.preserveConflict,
+        targetIndex: index,
+      );
+    }
+    return SpeechCommitDecision(SpeechCommitAction.update, targetIndex: index);
+  }
+
+  if (currentRevision != null && incomingRevision == null) {
+    if (current.content.trim() == text) {
+      return SpeechCommitDecision(SpeechCommitAction.ignore, targetIndex: index);
+    }
     return SpeechCommitDecision(
       SpeechCommitAction.preserveConflict,
       targetIndex: index,
     );
   }
-  if (incoming.revision != null &&
-      current.eventRevision != null &&
-      incoming.revision! < current.eventRevision!) {
-    return SpeechCommitDecision(SpeechCommitAction.ignore, targetIndex: index);
-  }
+
   if (current.content.trim() == text) {
+    if (incomingRevision != null && currentRevision == null) {
+      return SpeechCommitDecision(SpeechCommitAction.update, targetIndex: index);
+    }
     return SpeechCommitDecision(SpeechCommitAction.ignore, targetIndex: index);
   }
-  return SpeechCommitDecision(SpeechCommitAction.update, targetIndex: index);
+
+  if (incoming.reliableUpdate) {
+    return SpeechCommitDecision(SpeechCommitAction.update, targetIndex: index);
+  }
+
+  return SpeechCommitDecision(
+    SpeechCommitAction.preserveConflict,
+    targetIndex: index,
+  );
 }

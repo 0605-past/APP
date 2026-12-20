@@ -14,9 +14,15 @@ import '../services/chapter_content_store.dart';
 import '../services/cloud_data_service.dart';
 import '../utils/chapter_content_merge.dart';
 import '../utils/transcript_formatter.dart';
-import '../utils/text_dedupe.dart';
+import '../utils/speech_commit_decision.dart';
 import '../utils/chat_source_resolver.dart';
 import '../utils/markdown_heuristics.dart';
+import '../utils/segment_run_edit.dart' as run_edit;
+
+typedef _EditSnapshot = ({
+  List<SpeechSegment> segments,
+  List<NoteBlock> blocks,
+});
 
 /// 編輯器螢幕的 ViewModel
 class EditorViewModel extends ChangeNotifier {
@@ -29,8 +35,12 @@ class EditorViewModel extends ChangeNotifier {
   bool _isRecording = false;
   bool _isProcessing = false;
   String? _currentError;
-  final List<List<SpeechSegment>> _undoStack = [];
-  final List<List<SpeechSegment>> _redoStack = [];
+  final List<_EditSnapshot> _undoStack = [];
+  final List<_EditSnapshot> _redoStack = [];
+  static const _typingGroupGap = Duration(milliseconds: 1200);
+  DateTime? _lastTypingAt;
+  int? _lastTypingRunStart;
+  int _historyRevision = 0;
   StudioToolType? _activeStudioTool;
   String? _studioResult;
   String? _studioError;
@@ -44,8 +54,13 @@ class EditorViewModel extends ChangeNotifier {
   CourseLanguage _courseLanguage = CourseLanguage.zhTW;
   DateTime? _lastCloudSyncedAt;
   int _loadGeneration = 0;
-  final ValueNotifier<NoteAnchorTarget?> noteAnchorHighlight =
-      ValueNotifier(null);
+
+  /// 本機版本所依據的雲端版本時間；雲端仍停在此版本時，本機的刪減屬使用者有意編輯
+  DateTime? _cloudBaseUpdatedAt;
+  bool _isDraft = false;
+  final ValueNotifier<NoteAnchorTarget?> noteAnchorHighlight = ValueNotifier(
+    null,
+  );
   Timer? _anchorHighlightTimer;
 
   EditorViewModel({
@@ -55,6 +70,9 @@ class EditorViewModel extends ChangeNotifier {
        _contentStore = contentStore ?? ChapterContentStore.instance;
 
   Chapter? get currentChapter => _currentChapter;
+
+  /// 快速筆記：尚未歸入任何課程章節，不寫入本機快取也不同步雲端
+  bool get isDraft => _isDraft;
   List<ChatMessage> get chatHistory => _chatHistory;
   bool get isRecording => _isRecording;
   bool get isProcessing => _isProcessing;
@@ -63,6 +81,9 @@ class EditorViewModel extends ChangeNotifier {
   List<NoteBlock> get blocks => _currentChapter?.blocks ?? [];
   bool get canUndo => _undoStack.isNotEmpty && !_isProcessing;
   bool get canRedo => _redoStack.isNotEmpty && !_isProcessing;
+
+  /// 復原／重做時遞增；編輯框據此在仍有焦點時也改顯示還原後的文字
+  int get historyRevision => _historyRevision;
   StudioToolType? get activeStudioTool => _activeStudioTool;
   String? get studioResult => _studioResult;
   String? get studioError => _studioError;
@@ -122,7 +143,10 @@ class EditorViewModel extends ChangeNotifier {
         1;
   }
 
-  void _updateBlock(String blockId, NoteBlock Function(NoteBlock block) update) {
+  void _updateBlock(
+    String blockId,
+    NoteBlock Function(NoteBlock block) update,
+  ) {
     if (_currentChapter == null) return;
 
     _currentChapter = _currentChapter!.copyWith(
@@ -155,6 +179,7 @@ class EditorViewModel extends ChangeNotifier {
       insertAfterSegmentCount: anchor,
     );
 
+    _saveUndoSnapshot();
     _currentChapter = _currentChapter!.copyWith(
       blocks: [..._currentChapter!.blocks, block],
     );
@@ -172,7 +197,7 @@ class EditorViewModel extends ChangeNotifier {
     String base64Data,
     String name,
   ) async {
-    if (!_cloud.isAvailable || _currentChapter == null) return;
+    if (_isDraft || !_cloud.isAvailable || _currentChapter == null) return;
     try {
       final path = await _cloud.uploadImageBlock(
         chapterId: _currentChapter!.id,
@@ -201,6 +226,7 @@ class EditorViewModel extends ChangeNotifier {
       insertAfterSegmentCount: anchor,
     );
 
+    _saveUndoSnapshot();
     _currentChapter = _currentChapter!.copyWith(
       blocks: [..._currentChapter!.blocks, block],
     );
@@ -213,6 +239,7 @@ class EditorViewModel extends ChangeNotifier {
   void removeBlock(String blockId) {
     if (_currentChapter == null) return;
 
+    _saveUndoSnapshot();
     _currentChapter = _currentChapter!.copyWith(
       blocks: _currentChapter!.blocks.where((b) => b.id != blockId).toList(),
     );
@@ -223,10 +250,7 @@ class EditorViewModel extends ChangeNotifier {
   Future<void> retryBlockProcessing(String blockId) async {
     _updateBlock(
       blockId,
-      (b) => b.copyWith(
-        status: NoteBlockStatus.processing,
-        errorMessage: null,
-      ),
+      (b) => b.copyWith(status: NoteBlockStatus.processing, errorMessage: null),
     );
     await _processBlock(blockId);
   }
@@ -270,10 +294,7 @@ class EditorViewModel extends ChangeNotifier {
       final message = _friendlyBlockError(e);
       _updateBlock(
         blockId,
-        (b) => b.copyWith(
-          status: NoteBlockStatus.error,
-          errorMessage: message,
-        ),
+        (b) => b.copyWith(status: NoteBlockStatus.error, errorMessage: message),
       );
       debugPrint('Block processing error: $e');
     }
@@ -328,24 +349,38 @@ class EditorViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 停止錄音時合併片段為完整筆記
-  void _consolidateNote() {
-    if (_currentChapter == null || segments.isEmpty) return;
+  /// 手動編輯兩個圖片／連結之間的連續段落（空行分段，之後的錨點隨之位移）
+  void replaceSegmentRun(int start, int count, String text) {
+    final chapter = _currentChapter;
+    if (chapter == null) return;
+    if (start < 0 || count < 0 || start + count > chapter.segments.length) {
+      return;
+    }
 
-    final merged = noteText.trim();
-    if (merged.isEmpty) return;
+    final result = run_edit.replaceSegmentRun(
+      segments: chapter.segments,
+      blocks: chapter.blocks,
+      start: start,
+      count: count,
+      text: text,
+    );
 
-    _currentChapter = _currentChapter!.copyWith(
-      segments: [
-        SpeechSegment(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          content: merged,
-          status: 'indexed',
-          createdAt: DateTime.now(),
-        ),
-      ],
+    // 連續打字合併成一個復原步驟；停頓或換到別段才另起一步
+    final now = DateTime.now();
+    final continuingTyping =
+        _lastTypingRunStart == start &&
+        _lastTypingAt != null &&
+        now.difference(_lastTypingAt!) < _typingGroupGap;
+    if (!continuingTyping) _saveUndoSnapshot();
+    _lastTypingAt = now;
+    _lastTypingRunStart = start;
+
+    _currentChapter = chapter.copyWith(
+      segments: result.segments,
+      blocks: result.blocks,
     );
     _persistLocal();
+    notifyListeners();
   }
 
   void dismissChapterGuide() {
@@ -381,6 +416,8 @@ class EditorViewModel extends ChangeNotifier {
     String? chapterName,
   }) async {
     final generation = ++_loadGeneration;
+    _isDraft = false;
+    _cloudBaseUpdatedAt = null;
     _isProcessing = true;
     _currentError = null;
     _chatHistory = [];
@@ -399,6 +436,8 @@ class EditorViewModel extends ChangeNotifier {
     Chapter? remote;
     try {
       final fetched = await _cloud.fetchChapterContent(chapterId);
+      if (generation != _loadGeneration) return;
+      _cloudBaseUpdatedAt = fetched?.lastUpdated;
       if (fetched != null && fetched.hasNoteContent) {
         remote = fetched;
       }
@@ -423,7 +462,9 @@ class EditorViewModel extends ChangeNotifier {
         local != null &&
         chapterContentWeight(remote) > chapterContentWeight(local) + 50) {
       _currentError = '已從雲端還原較完整的筆記（本機快取較舊或為空）';
-    } else if (remote != null && local == null && _currentChapter!.hasNoteContent) {
+    } else if (remote != null &&
+        local == null &&
+        _currentChapter!.hasNoteContent) {
       _currentError = null;
       debugPrint('Chapter $chapterId restored from cloud');
     }
@@ -444,9 +485,107 @@ class EditorViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 開始一份快速筆記（不屬於任何課程，離開時才決定存到哪裡）
+  void startDraft() {
+    ++_loadGeneration;
+    _isDraft = true;
+    _cloudBaseUpdatedAt = null;
+    _currentChapter = Chapter(
+      id: 'quick_${DateTime.now().microsecondsSinceEpoch}',
+      courseName: '',
+      lastUpdated: DateTime.now(),
+    );
+    _courseId = null;
+    _courseName = null;
+    _chapterName = null;
+    _chapterMode = ChapterMode.liveLecture;
+    _chatHistory = [];
+    _clearSegmentHistory();
+    _clearStudioState();
+    _centerTab = CenterPanelTab.notebook;
+    _lastCloudSyncedAt = null;
+    _showChapterGuide = true;
+    _currentError = null;
+    _isProcessing = false;
+    notifyListeners();
+  }
+
+  /// 把快速筆記存入指定章節；章節已有內容時接在原有筆記之後。
+  /// 回傳是否同步雲端成功（失敗時仍已存本機）。
+  Future<bool> saveDraftToChapter({
+    required Course course,
+    required CourseChapter chapter,
+  }) async {
+    if (_currentChapter == null || !_isDraft) return false;
+    final draft = _currentChapter!;
+
+    await _contentStore.ensureLoaded();
+    Chapter? remote;
+    try {
+      final fetched = await _cloud.fetchChapterContent(chapter.id);
+      if (fetched != null && fetched.hasNoteContent) remote = fetched;
+    } catch (e) {
+      debugPrint('Cloud chapter load failed: $e');
+    }
+    final existing = pickBestChapter(
+      chapterId: chapter.id,
+      courseName: course.name,
+      local: _contentStore.get(chapter.id),
+      remote: remote,
+    );
+
+    _isDraft = false;
+    _currentChapter = _appendChapter(existing, draft).copyWith(
+      id: chapter.id,
+      courseName: course.name,
+      lastUpdated: DateTime.now(),
+    );
+    setCourseContext(course);
+    _chapterName = chapter.name;
+    _chapterMode = chapter.mode;
+    _clearSegmentHistory();
+    _persistLocal();
+    notifyListeners();
+    return saveChapter();
+  }
+
+  Chapter _appendChapter(Chapter base, Chapter extra) {
+    if (!base.hasNoteContent) return extra;
+
+    final offset = base.segments.length;
+    var nextOrder = base.blocks.isEmpty
+        ? 0
+        : base.blocks.map((b) => b.order).reduce((a, b) => a > b ? a : b) + 1;
+    final baseBlocks = base.blocks
+        .map(
+          (b) => b.insertAfterSegmentCount < 0
+              ? b.copyWith(insertAfterSegmentCount: offset)
+              : b,
+        )
+        .toList();
+    final movedBlocks = extra.blocks
+        .map(
+          (b) => b.copyWith(
+            order: nextOrder++,
+            insertAfterSegmentCount: b.insertAfterSegmentCount < 0
+                ? -1
+                : b.insertAfterSegmentCount + offset,
+          ),
+        )
+        .toList();
+
+    return base.copyWith(
+      segments: [...base.segments, ...extra.segments],
+      blocks: [...baseBlocks, ...movedBlocks],
+      generatedOutput: base.generatedOutput ?? extra.generatedOutput,
+      generatedOutputTool:
+          base.generatedOutputTool ?? extra.generatedOutputTool,
+    );
+  }
+
   /// 離開編輯器：本地快取 + 同步至 Supabase（不覆寫較完整的雲端版本）
   Future<void> saveChapterOnExit() async {
-    if (_currentChapter == null) return;
+    if (_currentChapter == null || _isDraft) return;
     if (_currentChapter!.segments.isEmpty && !_currentChapter!.hasNoteContent) {
       return;
     }
@@ -465,6 +604,7 @@ class EditorViewModel extends ChangeNotifier {
       // 上傳後把 storage_url 寫回本機章節
       final refreshed = await _cloud.fetchChapterContent(_currentChapter!.id);
       if (refreshed != null) {
+        _cloudBaseUpdatedAt = refreshed.lastUpdated;
         _currentChapter = _mergeStorageUrls(_currentChapter!, refreshed);
         _persistLocal();
       }
@@ -498,6 +638,7 @@ class EditorViewModel extends ChangeNotifier {
       );
       final refreshed = await _cloud.fetchChapterContent(_currentChapter!.id);
       if (refreshed != null) {
+        _cloudBaseUpdatedAt = refreshed.lastUpdated;
         _currentChapter = _mergeStorageUrls(_currentChapter!, refreshed);
         _persistLocal();
       }
@@ -527,10 +668,15 @@ class EditorViewModel extends ChangeNotifier {
     try {
       final remote = await _cloud.fetchChapterContent(_currentChapter!.id);
       if (remote == null) return true;
-      if (!shouldSkipCloudOverwrite(local: _currentChapter!, remote: remote)) {
+      if (canOverwriteCloud(
+        local: _currentChapter!,
+        remote: remote,
+        cloudBase: _cloudBaseUpdatedAt,
+      )) {
         return true;
       }
 
+      _cloudBaseUpdatedAt = remote.lastUpdated;
       _currentChapter = _mergeStorageUrls(
         remote.copyWith(courseName: _currentChapter!.courseName),
         _currentChapter!,
@@ -549,13 +695,15 @@ class EditorViewModel extends ChangeNotifier {
   Chapter _mergeStorageUrls(Chapter primary, Chapter other) {
     final urlById = <String, String>{
       for (final b in [...primary.blocks, ...other.blocks])
-        if (b.storageUrl != null && b.storageUrl!.isNotEmpty) b.id: b.storageUrl!,
+        if (b.storageUrl != null && b.storageUrl!.isNotEmpty)
+          b.id: b.storageUrl!,
     };
     if (urlById.isEmpty) return primary;
     return primary.copyWith(
       blocks: primary.blocks
           .map(
-            (b) => urlById.containsKey(b.id) &&
+            (b) =>
+                urlById.containsKey(b.id) &&
                     (b.storageUrl == null || b.storageUrl!.isEmpty)
                 ? b.copyWith(storageUrl: urlById[b.id])
                 : b,
@@ -576,6 +724,7 @@ class EditorViewModel extends ChangeNotifier {
     if (_currentChapter == null) return;
     _currentChapter = _currentChapter!.copyWith(lastUpdated: DateTime.now());
     if (hasContent) _showChapterGuide = false;
+    if (_isDraft) return;
     _contentStore.save(_currentChapter!);
   }
 
@@ -583,72 +732,73 @@ class EditorViewModel extends ChangeNotifier {
     String content,
     String fullContext, {
     bool replaceLast = false,
+    int dropBefore = 0,
+    String status = 'speech',
+    bool isFinal = true,
+    String? sessionId,
+    String? source,
+    String? eventId,
+    int? eventRevision,
+    double? audioStart,
+    double? audioEnd,
   }) {
     if (_currentChapter == null) return;
 
     final trimmed = content.trim();
-    if (trimmed.isEmpty) return;
-
     final segments = _currentChapter!.segments;
-    if (segments.isNotEmpty) {
-      final last = segments.last.content.trim();
-      if (isNearDuplicateText(last, trimmed)) return;
-      if (replaceLast || isLikelySttRevision(last, trimmed)) {
-        final preferred = pickPreferredSttHypothesis(last, trimmed);
-        if (preferred == last) return;
-        final updated = segments.last.copyWith(content: preferred);
-        _currentChapter = _currentChapter!.copyWith(
-          segments: [...segments.sublist(0, segments.length - 1), updated],
-        );
-        _persistLocal();
-        notifyListeners();
-        return;
-      }
+    // replaceLast 與 dropBefore 不再用來刪除其他事件的段落。
+    // 是否更新，只看已確認的事件識別。
+    final decision = decideSpeechCommit(
+      segments: segments,
+      incoming: IncomingSpeechEvent(
+        text: trimmed,
+        isFinal: isFinal,
+        sessionId: sessionId,
+        source: source,
+        eventId: eventId,
+        revision: eventRevision,
+      ),
+    );
+    if (decision.action == SpeechCommitAction.ignore) return;
+
+    if (decision.action == SpeechCommitAction.update &&
+        decision.targetIndex != null) {
+      final index = decision.targetIndex!;
+      final current = segments[index];
+      final updated = current.copyWith(
+        content: trimmed,
+        status: status,
+        eventRevision: eventRevision,
+        audioStart: audioStart,
+        audioEnd: audioEnd,
+        asrText: trimmed,
+      );
+      final next = [...segments];
+      next[index] = updated;
+      _currentChapter = _currentChapter!.copyWith(segments: next);
+      _persistLocal();
+      notifyListeners();
+      return;
     }
 
     final newSegment = SpeechSegment(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       content: trimmed,
-      status: 'uploading',
+      status: status,
       createdAt: DateTime.now(),
+      sessionId: sessionId,
+      source: source,
+      eventId: eventId,
+      eventRevision: eventRevision,
+      audioStart: audioStart,
+      audioEnd: audioEnd,
+      asrText: trimmed,
     );
 
     _currentChapter = _currentChapter!.copyWith(
-      segments: [..._currentChapter!.segments, newSegment],
+      segments: [...segments, newSegment],
     );
 
-    _persistLocal();
-    notifyListeners();
-    _processEmbeddingForSegment(newSegment);
-  }
-
-  Future<void> _processEmbeddingForSegment(SpeechSegment segment) async {
-    try {
-      final success = await _apiService.processVectorEmbedding(
-        fileId: _currentChapter!.id,
-        content: segment.content,
-      );
-
-      if (success) {
-        _updateSegmentStatus(segment.id, 'indexed');
-      }
-    } catch (e) {
-      _updateSegmentStatus(segment.id, 'error');
-      debugPrint('Error processing embedding: $e');
-    }
-  }
-
-  void _updateSegmentStatus(String segmentId, String newStatus) {
-    if (_currentChapter == null) return;
-
-    final updatedSegments = _currentChapter!.segments.map((segment) {
-      if (segment.id == segmentId) {
-        return segment.copyWith(status: newStatus);
-      }
-      return segment;
-    }).toList();
-
-    _currentChapter = _currentChapter!.copyWith(segments: updatedSegments);
     _persistLocal();
     notifyListeners();
   }
@@ -665,8 +815,7 @@ class EditorViewModel extends ChangeNotifier {
         _centerTab = CenterPanelTab.notebook;
       case NoteAnchorKind.segment:
         final hasInterleaved = blocks.any(
-          (b) =>
-              b.type == NoteBlockType.image || b.type == NoteBlockType.link,
+          (b) => b.type == NoteBlockType.image || b.type == NoteBlockType.link,
         );
         _centerTab = hasInterleaved
             ? CenterPanelTab.notebook
@@ -776,9 +925,11 @@ class EditorViewModel extends ChangeNotifier {
           noteText: sourceText,
           segmentTexts: segments.map((s) => s.content).toList(),
         );
-        final transcript = preserveMarkdown
-            ? sourceText
-            : buildNumberedTranscript(segments);
+        final transcript = buildFormatSource(
+          segments,
+          blocks,
+          preserveMarkdown: preserveMarkdown,
+        );
 
         try {
           formatted = await _apiService.applyAiCorrection(
@@ -786,6 +937,10 @@ class EditorViewModel extends ChangeNotifier {
               courseName: _courseName ?? _currentChapter!.courseName,
               terminology: _courseTerminology,
               preserveMarkdown: preserveMarkdown,
+              hasImageMarkers: interiorBlockAnchors(
+                segments,
+                blocks,
+              ).isNotEmpty,
             ),
             transcript: transcript,
             preserveMarkdown: preserveMarkdown,
@@ -796,7 +951,7 @@ class EditorViewModel extends ChangeNotifier {
         }
 
         if (formatted.trim().isEmpty && !preserveMarkdown) {
-          formatted = formatTranscriptLocally(segments);
+          formatted = formatTranscriptLocallyWithMarkers(segments, blocks);
         }
 
         formatted = polishFormattedTranscript(
@@ -820,7 +975,7 @@ class EditorViewModel extends ChangeNotifier {
           segments: applied.segments,
           blocks: applied.blocks,
         );
-        _studioResult = formatted;
+        _studioResult = stripImageMarkers(formatted);
         _centerTab = CenterPanelTab.notebook;
         _persistLocal();
         _studioError = null;
@@ -922,15 +1077,18 @@ class EditorViewModel extends ChangeNotifier {
       );
     } catch (e) {
       final message = e.toString().replaceFirst('Exception: ', '');
-      final isLocalError = message.contains('筆記內容為空') ||
+      final isLocalError =
+          message.contains('筆記內容為空') ||
           message.contains('章節內容為空') ||
           message.contains('缺少 context') ||
           message.contains('尚無筆記');
-      final isQuota = message.contains('429') ||
+      final isQuota =
+          message.contains('429') ||
           message.contains('quota') ||
           message.contains('Too Many Requests') ||
           (message.contains('配額') && !message.contains('n8n 回傳空白'));
-      final isRespondIssue = message.contains('空白內容') ||
+      final isRespondIssue =
+          message.contains('空白內容') ||
           message.contains('Invalid JSON') ||
           message.contains('Respond');
       _chatHistory.add(
@@ -940,13 +1098,13 @@ class EditorViewModel extends ChangeNotifier {
               ? '❌ $message'
               : isQuota
               ? '❌ Gemini API 配額已用完（429）。'
-                  '免費版每分鐘約 20 次請求，請稍候 1–2 分鐘再試，'
-                  '或到 n8n 換成付費 API Key / 其他模型。'
+                    '免費版每分鐘約 20 次請求，請稍候 1–2 分鐘再試，'
+                    '或到 n8n 換成付費 API Key / 其他模型。'
               : isRespondIssue
               ? '❌ n8n Respond 節點設定錯誤。'
-                  'Respond With 選 JSON，Body 填物件表達式 '
-                  '{ answer: output, sources: [] }，'
-                  '不要用 JSON.stringify。'
+                    'Respond With 選 JSON，Body 填物件表達式 '
+                    '{ answer: output, sources: [] }，'
+                    '不要用 JSON.stringify。'
               : '❌ 對話失敗：$message',
           timestamp: DateTime.now(),
         ),
@@ -962,55 +1120,84 @@ class EditorViewModel extends ChangeNotifier {
   void undo() {
     if (_currentChapter == null || _undoStack.isEmpty || _isProcessing) return;
 
-    _redoStack.add(_cloneSegments(_currentChapter!.segments));
-    _applySegments(_undoStack.removeLast());
+    _redoStack.add(_snapshot());
+    _applySnapshot(_undoStack.removeLast());
   }
 
   void redo() {
     if (_currentChapter == null || _redoStack.isEmpty || _isProcessing) return;
 
-    _undoStack.add(_cloneSegments(_currentChapter!.segments));
-    _applySegments(_redoStack.removeLast());
+    _undoStack.add(_snapshot());
+    _applySnapshot(_redoStack.removeLast());
   }
 
-  List<SpeechSegment> _cloneSegments(List<SpeechSegment> segments) {
-    return segments
-        .map(
-          (segment) => SpeechSegment(
-            id: segment.id,
-            content: segment.content,
-            status: segment.status,
-            createdAt: segment.createdAt,
-          ),
-        )
-        .toList();
+  /// 段落與圖片／連結（含錨點）一起保存，復原時被刪的區塊與圖片位置都能回來
+  _EditSnapshot _snapshot() {
+    final chapter = _currentChapter!;
+    return (
+      segments: List.unmodifiable(chapter.segments),
+      blocks: List.unmodifiable(chapter.blocks),
+    );
   }
 
   void _saveUndoSnapshot() {
-    if (_currentChapter == null) return;
+    if (_currentChapter == null || _isRecording) return;
 
-    _undoStack.add(_cloneSegments(_currentChapter!.segments));
+    _undoStack.add(_snapshot());
+    if (_undoStack.length > _maxUndoSteps) _undoStack.removeAt(0);
     _redoStack.clear();
   }
 
-  void _applySegments(List<SpeechSegment> segments) {
+  static const _maxUndoSteps = 100;
+
+  void _applySnapshot(_EditSnapshot snapshot) {
     if (_currentChapter == null) return;
 
-    _currentChapter = _currentChapter!.copyWith(segments: segments);
+    // 仍存在的區塊沿用目前版本（OCR／摘要結果可能在快照後才完成），只還原位置
+    final current = {for (final b in _currentChapter!.blocks) b.id: b};
+    final restoredPending = <String>[];
+    final blocks = snapshot.blocks.map((saved) {
+      final now = current[saved.id];
+      if (now != null) {
+        return now.copyWith(
+          insertAfterSegmentCount: saved.insertAfterSegmentCount,
+        );
+      }
+      if (saved.status == NoteBlockStatus.processing) {
+        restoredPending.add(saved.id);
+      }
+      return saved;
+    }).toList();
+
+    _currentChapter = _currentChapter!.copyWith(
+      segments: [...snapshot.segments],
+      blocks: blocks,
+    );
+    _lastTypingAt = null;
+    _lastTypingRunStart = null;
+    _historyRevision++;
     _persistLocal();
     notifyListeners();
+
+    for (final id in restoredPending) {
+      unawaited(_processBlock(id));
+    }
   }
 
   void _clearSegmentHistory() {
     _undoStack.clear();
     _redoStack.clear();
+    _lastTypingAt = null;
+    _lastTypingRunStart = null;
   }
 
   void setRecordingStatus(bool isRecording) {
     final wasRecording = _isRecording;
     _isRecording = isRecording;
+    // 錄音新增的段落不在快照裡，錄音前的復原步驟若還留著會把錄好的內容一併蓋掉
+    if (!wasRecording && isRecording) _clearSegmentHistory();
     if (wasRecording && !isRecording) {
-      _consolidateNote();
+      _persistLocal();
     }
     notifyListeners();
   }

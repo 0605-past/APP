@@ -21,6 +21,7 @@ import '../services/panel_layout_store.dart';
 import '../viewmodels/editor_viewmodel.dart';
 import '../viewmodels/course_viewmodel.dart';
 import '../widgets/studio_panel.dart';
+import '../widgets/note_camera_capture_dialog.dart';
 import '../widgets/voice_input_panel.dart';
 import '../widgets/course_list_panel.dart';
 import '../widgets/course_create_wizard.dart';
@@ -973,42 +974,47 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
   Future<void> _handleAddImage() async {
     if (_editorViewModel.isProcessing) return;
 
-    ImageSource? source;
-    if (kIsWeb) {
-      source = ImageSource.gallery;
-    } else {
-      source = await showModalBottomSheet<ImageSource>(
-        context: context,
-        backgroundColor: AppColors.surfaceElevated,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: AppColors.surfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: Text(kIsWeb ? '從本機選擇' : '從相簿選擇'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('拍攝投影片或白板'),
+              subtitle: const Text('使用電腦鏡頭或 USB 攝像頭'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+          ],
         ),
-        builder: (context) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.photo_library_outlined),
-                title: const Text('從相簿選擇'),
-                onTap: () => Navigator.pop(context, ImageSource.gallery),
-              ),
-              ListTile(
-                leading: const Icon(Icons.photo_camera_outlined),
-                title: const Text('拍照'),
-                onTap: () => Navigator.pop(context, ImageSource.camera),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
+      ),
+    );
 
     if (source == null || !mounted) return;
 
     try {
-      final picked = source == ImageSource.camera
-          ? await NoteImagePickerService.pickFromCamera()
-          : await NoteImagePickerService.pickFromGallery();
+      if (!mounted) return;
+      final PickedNoteImage? picked;
+      if (source == ImageSource.camera) {
+        if (kIsWeb) {
+          picked = await showNoteCameraCaptureDialog(context);
+        } else {
+          picked = await NoteImagePickerService.pickFromCamera();
+        }
+      } else {
+        picked = await NoteImagePickerService.pickFromGallery();
+      }
+      if (!mounted) return;
       if (picked == null || !mounted) return;
 
       await _editorViewModel.addImageBlock(picked.bytes, picked.name);

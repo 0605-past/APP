@@ -47,7 +47,9 @@ class NoteImagePickerService {
   }
 
   static Future<PickedNoteImage?> pickFromCamera() async {
-    if (kIsWeb) return null;
+    if (kIsWeb) {
+      throw UnsupportedError('網頁版請用拍攝視窗開啟鏡頭');
+    }
 
     final picked = await ImagePicker().pickImage(
       source: ImageSource.camera,

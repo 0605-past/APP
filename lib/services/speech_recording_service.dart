@@ -32,6 +32,7 @@ class SpeechRecordingService {
   int _activeListenSession = 0;
   String _currentTempText = '';
   String? _lastCommittedText;
+  String? _lastRawChromeResult;
   Timer? _watchdog;
   Timer? _pauseCommitTimer;
   DateTime _lastResultAt = DateTime.now();
@@ -339,6 +340,7 @@ class SpeechRecordingService {
     _recentLines.clear();
     _phraseCommitted = '';
     _chromeUtteranceClosed = false;
+    _lastRawChromeResult = null;
     _activeListenSession = 1;
     _lastResultAt = DateTime.now();
     onStatusChanged(_isRecording);
@@ -359,6 +361,7 @@ class SpeechRecordingService {
     _chromePhraseEventId = null;
     _lastCommittedText = null;
     _chromeUtteranceClosed = false;
+    _lastRawChromeResult = null;
 
     await _speechToText.listen(
       localeId: _localeId.replaceAll('_', '-'),
@@ -383,6 +386,12 @@ class SpeechRecordingService {
     if (raw.isEmpty) return;
     _lastWordsAt = now;
     _trace('result', raw);
+    // 同一次聽寫裡，Chrome 會把同一段結果重送。文字沒變就不必再走提交。
+    if (raw == _lastRawChromeResult) {
+      _trace('drop-echo', raw);
+      return;
+    }
+    _lastRawChromeResult = raw;
 
     var words = raw;
     var newPhrase = false;
@@ -618,12 +627,25 @@ class SpeechRecordingService {
 
   /// 判斷新辨識結果是否仍在修正同一句（而非開始下一句）
   bool _isSameUtterance(String previous, String next, Duration gap) {
-    // gap 保留給呼叫端，但不再用時間相近或文字相似判斷同一句。
+    // gap 保留給呼叫端。停頓後的相似句仍由呼叫端先提交，不走這裡。
     if (previous == next) return true;
-    // 只把同一句的前後綴延伸當成還在修正。相似但不同的句子先提交前一句。
+    // 同一句的前後綴延伸，仍當成還在修正。
     if (next.startsWith(previous) || previous.startsWith(next)) return true;
     if (previous.length >= 2 && next.contains(previous)) return true;
-    return false;
+    // Chrome 會在同一句裡改掉後面幾個字，例如「世界時」改成「時節時節」。
+    // 共同前綴要夠長，才不會把「第一個例子」和「第二個例子」併成一句。
+    return _isLiveHypothesisRevision(previous, next);
+  }
+
+  bool _isLiveHypothesisRevision(String previous, String next) {
+    final minLen = previous.length < next.length ? previous.length : next.length;
+    if (minLen < 8) return false;
+    var prefix = 0;
+    while (prefix < minLen && previous[prefix] == next[prefix]) {
+      prefix++;
+    }
+    if (prefix < 8 || prefix < minLen * 0.5) return false;
+    return textSimilarityRatio(previous, next) >= 0.75;
   }
 
   /// 句間停頓後自動存檔（Web 上 finalResult 恆為 false）
@@ -821,6 +843,7 @@ class SpeechRecordingService {
     _lastCommittedText = null;
     _phraseCommitted = '';
     _chromeUtteranceClosed = false;
+    _lastRawChromeResult = null;
     _recentLines.clear();
   }
 
@@ -846,6 +869,7 @@ class SpeechRecordingService {
     _lastCommittedText = null;
     _phraseCommitted = '';
     _chromeUtteranceClosed = false;
+    _lastRawChromeResult = null;
     _activeListenSession++;
   }
 
@@ -855,6 +879,7 @@ class SpeechRecordingService {
     _isRecording = false;
     _isManuallyStopped = true;
     _currentTempText = '';
+    _lastRawChromeResult = null;
   }
 
   String? get chromePhraseEventIdForTest => _chromePhraseEventId;

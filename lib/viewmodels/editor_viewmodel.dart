@@ -48,6 +48,13 @@ class EditorViewModel extends ChangeNotifier {
   ChapterMode _chapterMode = ChapterMode.liveLecture;
   bool _showChapterGuide = true;
   String? _courseId;
+  int _localIdSeq = 0;
+
+  /// 瀏覽器的時間只到毫秒，同一毫秒新增的段落不能共用同一個編號。
+  String _nextLocalId() {
+    _localIdSeq++;
+    return '${DateTime.now().microsecondsSinceEpoch}_$_localIdSeq';
+  }
   String? _courseName;
   String? _chapterName;
   List<String> _courseTerminology = const [];
@@ -340,7 +347,7 @@ class EditorViewModel extends ChangeNotifier {
       _currentChapter = _currentChapter!.copyWith(
         segments: [
           SpeechSegment(
-            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            id: _nextLocalId(),
             content: trimmed,
             status: 'manual',
             createdAt: DateTime.now(),
@@ -794,7 +801,7 @@ class EditorViewModel extends ChangeNotifier {
     }
 
     final newSegment = SpeechSegment(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: _nextLocalId(),
       content: trimmed,
       status: status,
       createdAt: DateTime.now(),
@@ -1020,7 +1027,7 @@ class EditorViewModel extends ChangeNotifier {
         if (line.trim().isNotEmpty) {
           newSegments.add(
             SpeechSegment(
-              id: DateTime.now().microsecondsSinceEpoch.toString(),
+              id: _nextLocalId(),
               content: line.trim(),
               status: 'ai_fixed',
               createdAt: DateTime.now(),

@@ -40,6 +40,9 @@ class SpeechRecordingService {
   /// 目前這個 Chrome 片語裡，已經提交（消化）掉的原始文字
   String _phraseCommitted = '';
 
+  /// 停頓定稿後，下一句即使以已提交句子開頭，也不再剝掉那個前綴。
+  bool _chromeUtteranceClosed = false;
+
   /// 最近提交成「獨立一行」的文字（由舊到新），用來偵測「碎片 → 整句重述」
   final List<({String text, DateTime at})> _recentLines = [];
 
@@ -335,6 +338,7 @@ class SpeechRecordingService {
     _lastCommittedText = null;
     _recentLines.clear();
     _phraseCommitted = '';
+    _chromeUtteranceClosed = false;
     _activeListenSession = 1;
     _lastResultAt = DateTime.now();
     onStatusChanged(_isRecording);
@@ -354,6 +358,7 @@ class SpeechRecordingService {
     _chromeListenRound++;
     _chromePhraseEventId = null;
     _lastCommittedText = null;
+    _chromeUtteranceClosed = false;
 
     await _speechToText.listen(
       localeId: _localeId.replaceAll('_', '-'),
@@ -382,11 +387,23 @@ class SpeechRecordingService {
     var words = raw;
     var newPhrase = false;
     // 只剝除完全相同的已提交前綴。相似度不能當成同一片語仍在延伸的證據。
+    // 停頓定稿後，前一句可能剛好是下一句的開頭，這時保留原文。
     final consumed = _phraseCommitted.trim();
-    final exactTail = consumed.isNotEmpty && raw.startsWith(consumed)
+    final exactTail = !_chromeUtteranceClosed &&
+            consumed.isNotEmpty &&
+            raw.startsWith(consumed)
         ? raw.substring(consumed.length).trim()
         : null;
-    if (exactTail != null) {
+    if (_chromeUtteranceClosed) {
+      final committed = _lastCommittedText?.trim() ?? '';
+      if (committed.isNotEmpty && raw == committed) {
+        _trace('drop-echo', raw);
+        return;
+      }
+      newPhrase = consumed.isNotEmpty;
+      words = raw;
+      _chromeUtteranceClosed = false;
+    } else if (exactTail != null) {
       words = exactTail;
     } else {
       newPhrase = consumed.isNotEmpty;
@@ -455,8 +472,10 @@ class SpeechRecordingService {
   void _flushSessionBeforeRestart() {
     _pauseCommitTimer?.cancel();
     final words = _currentTempText.trim();
-    if (words.isEmpty) return;
-    _commitCurrentSegment(words);
+    if (words.isNotEmpty) {
+      _commitCurrentSegment(words);
+    }
+    _chromeUtteranceClosed = true;
   }
 
   void _commitCurrentSegment(String words) {
@@ -801,6 +820,7 @@ class SpeechRecordingService {
     _currentTempText = '';
     _lastCommittedText = null;
     _phraseCommitted = '';
+    _chromeUtteranceClosed = false;
     _recentLines.clear();
   }
 
@@ -825,6 +845,7 @@ class SpeechRecordingService {
     _chromePhraseEventId = null;
     _lastCommittedText = null;
     _phraseCommitted = '';
+    _chromeUtteranceClosed = false;
     _activeListenSession++;
   }
 

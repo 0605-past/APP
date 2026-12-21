@@ -204,6 +204,21 @@ String _normalizeParagraph(String raw) {
   return p;
 }
 
+
+bool _inheritFormattedEvent(
+  List<String> paragraphs,
+  List<SpeechSegment> oldSegments,
+  int index,
+) {
+  if (paragraphs.length != oldSegments.length) return false;
+  if (index < 0 || index >= oldSegments.length) return false;
+  return _formattedEventKey(paragraphs[index]) ==
+      _formattedEventKey(oldSegments[index].content);
+}
+
+String _formattedEventKey(String text) =>
+    text.trim().replaceAll(RegExp(r'[。！？.!?]+$'), '');
+
 /// 將排版結果寫回 segments，並依字元位置重算圖片錨點
 ({
   List<SpeechSegment> segments,
@@ -234,25 +249,25 @@ String _normalizeParagraph(String raw) {
           content: entry.value,
           status: 'formatted',
           createdAt: now,
-          sessionId: paragraphTexts.length == oldSegments.length
+          sessionId: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].sessionId
               : null,
-          source: paragraphTexts.length == oldSegments.length
+          source: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].source
               : null,
-          eventId: paragraphTexts.length == oldSegments.length
+          eventId: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].eventId
               : null,
-          eventRevision: paragraphTexts.length == oldSegments.length
+          eventRevision: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].eventRevision
               : null,
-          audioStart: paragraphTexts.length == oldSegments.length
+          audioStart: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].audioStart
               : null,
-          audioEnd: paragraphTexts.length == oldSegments.length
+          audioEnd: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].audioEnd
               : null,
-          userEdited: paragraphTexts.length == oldSegments.length
+          userEdited: _inheritFormattedEvent(paragraphTexts, oldSegments, entry.key)
               ? oldSegments[entry.key].userEdited
               : false,
         ),

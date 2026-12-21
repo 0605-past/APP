@@ -397,6 +397,64 @@ Future<void> _runCompat(StringBuffer buf) async {
   buf.writeln('| G12 錨點 | ${g12Ok ? '通過' : '失敗'} | ${g12Action.name} |');
   g12.dispose();
   buf.writeln();
+
+  buf
+    ..writeln('## 補列決策案例')
+    ..writeln()
+    ..writeln('| 編號 | 預期決策 | 實際決策 | 預期段落 | 實際段落 | 結果 |')
+    ..writeln('|---|---|---|---|---|---|');
+
+  final f16vm = EditorViewModel(apiService: ApiService());
+  f16vm.startDraft();
+  f16vm.addSpeechSegment('第一段', '第一段', sessionId: 'S1', source: 'whisper', eventId: 'S1:0', eventRevision: 1);
+  f16vm.addSpeechSegment('第二段', '第二段', sessionId: 'S1', source: 'whisper', eventId: 'S1:1');
+  final f16Action = f16vm.addSpeechSegment('第一段已更新', '第一段已更新', sessionId: 'S1', source: 'whisper', eventId: 'S1:0', eventRevision: 2);
+  final f16Texts = f16vm.segments.map((s) => s.content).toList();
+  final f16DecisionOk = f16Action == SpeechCommitAction.update && _same(f16Texts, ['第一段已更新', '第二段']);
+  buf.writeln('| F16 | update | ${f16Action.name} | 第一段已更新 / 第二段 | ${f16Texts.join(' / ')} | ${f16DecisionOk ? '通過' : '失敗'} |');
+  f16vm.dispose();
+
+  final f17vm = EditorViewModel(apiService: ApiService());
+  f17vm.startDraft();
+  f17vm.addSpeechSegment('第一段', '第一段', sessionId: 'S1', source: 'whisper', eventId: 'S1:0', eventRevision: 1);
+  f17vm.addSpeechSegment('第二段', '第二段', sessionId: 'S1', source: 'whisper', eventId: 'S1:1');
+  final f17Action = f17vm.addSpeechSegment('第一段已更新', '第一段已更新', sessionId: 'S1', source: 'whisper', eventId: 'S1:0', eventRevision: 2);
+  final f17DecisionOk = f17Action == SpeechCommitAction.update && f17vm.segments.first.content == '第一段已更新';
+  buf.writeln('| F17 | update | ${f17Action.name} | 第一段已更新 / 第二段 | ${f17vm.segments.map((s) => s.content).join(' / ')} | ${f17DecisionOk ? '通過' : '失敗'} |');
+  f17vm.dispose();
+
+  store.save(
+    Chapter(
+      id: 'v3-f19',
+      courseName: 'legacy',
+      lastUpdated: DateTime(2026, 12, 20),
+      segments: [
+        SpeechSegment.fromJson({
+          'id': 'legacy-1',
+          'content': '舊段落',
+          'createdAt': '2026-12-20T00:00:00.000',
+        }),
+      ],
+    ),
+  );
+  final f19vm = EditorViewModel(apiService: ApiService());
+  await f19vm.loadChapter('v3-f19', 'legacy');
+  final f19Action = f19vm.addSpeechSegment('新文字', '新文字');
+  final f19Texts = f19vm.segments.map((s) => s.content).toList();
+  final f19Ok = f19Action == SpeechCommitAction.preserveConflict && _same(f19Texts, ['舊段落', '新文字']);
+  buf.writeln('| F19 | preserveConflict | ${f19Action.name} | 舊段落 / 新文字 | ${f19Texts.join(' / ')} | ${f19Ok ? '通過' : '失敗'} |');
+  f19vm.dispose();
+
+  final g12vm = EditorViewModel(apiService: ApiService());
+  g12vm.startDraft();
+  g12vm.addSpeechSegment('第一段', '第一段', sessionId: 'A1', source: 'whisper', eventId: 'A1:0', eventRevision: 1);
+  g12vm.addSpeechSegment('第二段', '第二段', sessionId: 'A1', source: 'whisper', eventId: 'A1:1');
+  final g12Decision = g12vm.addSpeechSegment('第一段已更新', '第一段已更新', sessionId: 'A1', source: 'whisper', eventId: 'A1:0', eventRevision: 2);
+  final g12Texts = g12vm.segments.map((s) => s.content).toList();
+  final g12DecisionOk = g12Decision == SpeechCommitAction.update && _same(g12Texts, ['第一段已更新', '第二段']);
+  buf.writeln('| G12 | update | ${g12Decision.name} | 第一段已更新 / 第二段 | ${g12Texts.join(' / ')} | ${g12DecisionOk ? '通過' : '失敗'} |');
+  g12vm.dispose();
+  buf.writeln();
 }
 
 void _runChrome(StringBuffer buf) {

@@ -55,6 +55,10 @@ class EditorViewModel extends ChangeNotifier {
   DateTime? _lastCloudSyncedAt;
   int _loadGeneration = 0;
 
+  /// 本輪已從筆記拿掉、但舊辨識事件仍可能重送的事件鍵。
+  /// 只記在目前開啟的章節；重新載入後不保留。
+  final Set<String> _closedEventKeys = {};
+
   /// 本機版本所依據的雲端版本時間；雲端仍停在此版本時，本機的刪減屬使用者有意編輯
   DateTime? _cloudBaseUpdatedAt;
   bool _isDraft = false;
@@ -375,6 +379,7 @@ class EditorViewModel extends ChangeNotifier {
     _lastTypingAt = now;
     _lastTypingRunStart = start;
 
+    _closeMissingEventKeys(chapter.segments, result.segments);
     _currentChapter = chapter.copyWith(
       segments: result.segments,
       blocks: result.blocks,
@@ -746,6 +751,12 @@ class EditorViewModel extends ChangeNotifier {
 
     final trimmed = content.trim();
     final segments = _currentChapter!.segments;
+    final incomingKey = _speechEventKey(sessionId, source, eventId);
+    if (incomingKey != null &&
+        _closedEventKeys.contains(incomingKey) &&
+        !_segmentsContainEvent(segments, sessionId, source, eventId)) {
+      return SpeechCommitAction.ignore;
+    }
     // replaceLast 與 dropBefore 不再用來刪除其他事件的段落。
     // 同一事件也不直接當成有效修正。
     final decision = decideSpeechCommit(
@@ -965,17 +976,7 @@ class EditorViewModel extends ChangeNotifier {
           return;
         }
 
-        final applied = applyFormattedTranscript(
-          oldSegments: segments,
-          blocks: blocks,
-          formattedText: formatted,
-        );
-
-        _saveUndoSnapshot();
-        _currentChapter = _currentChapter!.copyWith(
-          segments: applied.segments,
-          blocks: applied.blocks,
-        );
+        _applyFormattedTranscriptText(formatted);
         _studioResult = stripImageMarkers(formatted);
         _centerTab = CenterPanelTab.notebook;
         _persistLocal();
@@ -1190,6 +1191,73 @@ class EditorViewModel extends ChangeNotifier {
     _redoStack.clear();
     _lastTypingAt = null;
     _lastTypingRunStart = null;
+    _closedEventKeys.clear();
+  }
+
+  String? _speechEventKey(String? sessionId, String? source, String? eventId) {
+    if (sessionId == null || sessionId.isEmpty) return null;
+    if (source == null || source.isEmpty) return null;
+    if (eventId == null || eventId.isEmpty) return null;
+    return '$sessionId|$source|$eventId';
+  }
+
+  bool _segmentsContainEvent(
+    List<SpeechSegment> segments,
+    String? sessionId,
+    String? source,
+    String? eventId,
+  ) {
+    return segments.any(
+      (segment) =>
+          segment.sessionId == sessionId &&
+          segment.source == source &&
+          segment.eventId == eventId,
+    );
+  }
+
+  /// 測試入口：走正式排版寫回，不呼叫模型。
+  @visibleForTesting
+  void applyFormattedTranscriptForTest(String formattedText) {
+    _applyFormattedTranscriptText(formattedText);
+  }
+
+  void _applyFormattedTranscriptText(String formatted) {
+    final chapter = _currentChapter;
+    if (chapter == null) return;
+    final applied = applyFormattedTranscript(
+      oldSegments: chapter.segments,
+      blocks: chapter.blocks,
+      formattedText: formatted,
+    );
+    _saveUndoSnapshot();
+    _closeMissingEventKeys(chapter.segments, applied.segments);
+    _currentChapter = chapter.copyWith(
+      segments: applied.segments,
+      blocks: applied.blocks,
+    );
+    _persistLocal();
+    notifyListeners();
+  }
+
+  void _closeMissingEventKeys(
+    List<SpeechSegment> before,
+    List<SpeechSegment> after,
+  ) {
+    for (final segment in before) {
+      final key = _speechEventKey(
+        segment.sessionId,
+        segment.source,
+        segment.eventId,
+      );
+      if (key == null) continue;
+      final stillPresent = after.any(
+        (item) =>
+            item.sessionId == segment.sessionId &&
+            item.source == segment.source &&
+            item.eventId == segment.eventId,
+      );
+      if (!stillPresent) _closedEventKeys.add(key);
+    }
   }
 
   void setRecordingStatus(bool isRecording) {

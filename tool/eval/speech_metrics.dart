@@ -121,6 +121,7 @@ class SentenceMatch {
 }
 
 /// 依序匹配。同一段假設文字只能配給一句參考句。
+/// 一句參考句可以對應連續多段；多句落在同一段時，後句記為合併遺漏。
 List<SentenceMatch> matchSentencesSequentially(
   List<String> references,
   List<String> hypotheses,
@@ -130,30 +131,55 @@ List<SentenceMatch> matchSentencesSequentially(
   var cursor = 0;
   for (final reference in references) {
     final refNorm = normalizeSpeechText(reference);
-    var found = -1;
+    var foundStart = -1;
+    var foundEnd = -1;
     var partial = -1;
+    var mergedInto = -1;
+    for (var i = 0; i < hypotheses.length; i++) {
+      final usedNorm = normalizeSpeechText(hypotheses[i]);
+      if (used[i] && usedNorm.contains(refNorm) && usedNorm != refNorm) {
+        mergedInto = i;
+      }
+    }
     for (var i = cursor; i < hypotheses.length; i++) {
       if (used[i]) continue;
       final hypNorm = normalizeSpeechText(hypotheses[i]);
       if (hypNorm.isEmpty) continue;
       if (hypNorm == refNorm || hypNorm.contains(refNorm)) {
-        found = i;
+        foundStart = i;
+        foundEnd = i;
         break;
       }
+      var joined = hypNorm;
+      for (var j = i + 1; j < hypotheses.length; j++) {
+        if (used[j]) break;
+        joined += normalizeSpeechText(hypotheses[j]);
+        if (joined == refNorm || joined.contains(refNorm)) {
+          foundStart = i;
+          foundEnd = j;
+          break;
+        }
+      }
+      if (foundStart >= 0) break;
       if (refNorm.contains(hypNorm) && hypNorm.length >= (refNorm.length * 0.5)) {
         partial = i;
         break;
       }
     }
-    if (found >= 0) {
-      used[found] = true;
-      cursor = found + 1;
-      final exact = normalizeSpeechText(hypotheses[found]) == refNorm;
+    if (foundStart >= 0) {
+      for (var i = foundStart; i <= foundEnd; i++) {
+        used[i] = true;
+      }
+      cursor = foundEnd + 1;
+      final joined = hypotheses.sublist(foundStart, foundEnd + 1).join();
+      final exact = normalizeSpeechText(joined) == refNorm;
       matches.add(
         SentenceMatch(
           reference: reference,
-          hypothesis: hypotheses[found],
-          status: exact ? 'correct' : 'partial',
+          hypothesis: joined,
+          status: foundEnd > foundStart
+              ? (exact ? 'splitCorrect' : 'splitPartial')
+              : (exact ? 'correct' : 'partial'),
         ),
       );
     } else if (partial >= 0) {
@@ -166,6 +192,14 @@ List<SentenceMatch> matchSentencesSequentially(
           status: 'partial',
         ),
       );
+    } else if (mergedInto >= 0) {
+      matches.add(
+        SentenceMatch(
+          reference: reference,
+          hypothesis: hypotheses[mergedInto],
+          status: 'mergedMiss',
+        ),
+      );
     } else {
       matches.add(
         SentenceMatch(reference: reference, hypothesis: null, status: 'miss'),
@@ -176,8 +210,23 @@ List<SentenceMatch> matchSentencesSequentially(
 }
 
 Map<String, Object?> scoreRecord(Map<String, dynamic> record) {
-  final reference = '${record['reference'] ?? ''}';
-  final hypothesis = '${record['hypothesis'] ?? ''}';
+  final rawReference = '${record['rawReference'] ?? record['reference'] ?? ''}';
+  final rawHypothesis =
+      '${record['rawHypothesis'] ?? record['hypothesis'] ?? ''}';
+  final spokenDiffers = record['spokenDiffersFromScript'] == true;
+  final corrected = '${record['referenceCorrected'] ?? ''}'.trim();
+  if (spokenDiffers && corrected.isEmpty) {
+    return {
+      'status': 'needsHumanReferenceReview',
+      'rawReference': rawReference,
+      'rawHypothesis': rawHypothesis,
+      'reason': '朗讀與原稿不同，須先核對音訊並填入 referenceCorrected，不能把朗讀偏差算成辨識錯誤。',
+    };
+  }
+  final reference = corrected.isNotEmpty
+      ? corrected
+      : '${record['normalizedReference'] ?? rawReference}';
+  final hypothesis = '${record['normalizedHypothesis'] ?? rawHypothesis}';
   final refs = (record['referenceSentences'] as List?)
           ?.map((e) => '$e')
           .where((e) => e.trim().isNotEmpty)
@@ -190,11 +239,23 @@ Map<String, Object?> scoreRecord(Map<String, dynamic> record) {
       (hypothesis.trim().isEmpty ? <String>[] : [hypothesis]);
   final counts = editCounts(reference, hypothesis);
   final sentences = matchSentencesSequentially(refs, hyps);
-  final miss = sentences.where((s) => s.status == 'miss').length;
-  final partial = sentences.where((s) => s.status == 'partial').length;
-  final correct = sentences.where((s) => s.status == 'correct').length;
-  final spoken = '${record['spokenNote'] ?? ''}'.trim();
+  final miss = sentences
+      .where((s) => s.status == 'miss' || s.status == 'mergedMiss')
+      .length;
+  final partial = sentences
+      .where((s) => s.status == 'partial' || s.status == 'splitPartial')
+      .length;
+  final correct = sentences
+      .where((s) => s.status == 'correct' || s.status == 'splitCorrect')
+      .length;
   return {
+    'status': 'scored',
+    'rawReference': rawReference,
+    'rawHypothesis': rawHypothesis,
+    'scoredReference': reference,
+    'scoredHypothesis': hypothesis,
+    'normalization': record['normalization'] ??
+        'dart-space-punct-lower; simplified/traditional conversion is applied by the Python ingest tool',
     'cer': counts.cer,
     'substitutions': counts.substitutions,
     'deletions': counts.deletions,
@@ -205,10 +266,10 @@ Map<String, Object?> scoreRecord(Map<String, dynamic> record) {
     'completeMissRate': sentences.isEmpty ? 0 : miss / sentences.length,
     'partialMissRate': sentences.isEmpty ? 0 : partial / sentences.length,
     'sentenceCorrectRate': sentences.isEmpty ? 0 : correct / sentences.length,
-    'previewLatencyMs': record['previewLatencyMs'],
-    'segmentFinalLatencyMs': record['segmentFinalLatencyMs'],
-    'endFinalLatencyMs': record['endFinalLatencyMs'],
-    'spokenDeviation': spoken.isEmpty ? null : spoken,
+    'appPreviewToCommitMs': record['appPreviewToCommitMs'],
+    'appLastCommitMs': record['appLastCommitMs'],
+    'latencyNote':
+        'appPreviewToCommitMs 是 App 預覽首次出現到寫入段落的時間，不是聲學逐段定稿延遲。',
     'sentences': [
       for (final item in sentences)
         {
@@ -242,6 +303,20 @@ void _selfCheck() {
   );
   if (reused[0].status != 'correct' || reused[1].status != 'miss') {
     throw StateError('同一段文字不可重複匹配兩句參考句');
+  }
+  final split = matchSentencesSequentially(
+    ['死結有四個條件'],
+    ['死結有', '四個條件'],
+  );
+  if (split.single.status != 'splitCorrect') {
+    throw StateError('一句參考稿對應多段時應合併後判定');
+  }
+  final merged = matchSentencesSequentially(
+    ['先看互斥', '再看循環等待'],
+    ['先看互斥再看循環等待'],
+  );
+  if (merged[0].status != 'partial' || merged[1].status != 'mergedMiss') {
+    throw StateError('多句併成一段時，後句不可再占用同一段');
   }
   stdout.writeln('self-check passed');
 }

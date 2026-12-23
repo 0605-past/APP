@@ -13,6 +13,7 @@ import '../services/account_session.dart';
 import '../services/api_service.dart';
 import '../services/chapter_content_store.dart';
 import '../services/chapter_sync_state_store.dart';
+import '../services/closed_event_store.dart';
 import '../services/cloud_data_service.dart';
 import '../utils/chapter_content_merge.dart';
 import '../utils/content_fingerprint.dart';
@@ -66,8 +67,9 @@ class EditorViewModel extends ChangeNotifier {
   int _loadGeneration = 0;
 
   /// 本輪已從筆記拿掉、但舊辨識事件仍可能重送的事件鍵。
-  /// 只記在目前開啟的章節；重新載入後不保留。
+  /// 依帳號與章節保存，重新載入後仍有效。
   final Set<String> _closedEventKeys = {};
+  String? _closedEventChapterId;
 
   /// 本機版本所依據的雲端版本時間；雲端仍停在此版本時，本機的刪減屬使用者有意編輯
   DateTime? _cloudBaseUpdatedAt;
@@ -469,10 +471,15 @@ class EditorViewModel extends ChangeNotifier {
     final token = AccountSession.instance.capture();
     await _contentStore.ensureLoaded();
     await ChapterSyncStateStore.instance.bindUser(token.userId);
+    await ClosedEventStore.instance.bindUser(token.userId);
     if (generation != _loadGeneration ||
         !AccountSession.instance.isCurrent(token)) {
       return;
     }
+    _closedEventChapterId = chapterId;
+    _closedEventKeys
+      ..clear()
+      ..addAll(ClosedEventStore.instance.keysFor(chapterId));
 
     final local = _contentStore.get(chapterId);
     final record = ChapterSyncStateStore.instance.get(chapterId);
@@ -579,6 +586,8 @@ class EditorViewModel extends ChangeNotifier {
     _chapterName = null;
     _chapterMode = ChapterMode.liveLecture;
     _chatHistory = [];
+    _closedEventChapterId = _currentChapter!.id;
+    _closedEventKeys.clear();
     _clearSegmentHistory();
     _clearStudioState();
     _centerTab = CenterPanelTab.notebook;
@@ -649,6 +658,10 @@ class EditorViewModel extends ChangeNotifier {
     setCourseContext(course);
     _chapterName = chapter.name;
     _chapterMode = chapter.mode;
+    _closedEventChapterId = chapter.id;
+    _closedEventKeys
+      ..clear()
+      ..addAll(ClosedEventStore.instance.keysFor(chapter.id));
     _clearSegmentHistory();
     _persistLocal();
     notifyListeners();
@@ -1364,7 +1377,12 @@ class EditorViewModel extends ChangeNotifier {
     _redoStack.clear();
     _lastTypingAt = null;
     _lastTypingRunStart = null;
-    _closedEventKeys.clear();
+  }
+
+  Future<void> _persistClosedEventKeys() async {
+    final chapterId = _closedEventChapterId ?? _currentChapter?.id;
+    if (chapterId == null || chapterId.isEmpty) return;
+    await ClosedEventStore.instance.replace(chapterId, _closedEventKeys);
   }
 
   String? _speechEventKey(String? sessionId, String? source, String? eventId) {
@@ -1431,6 +1449,7 @@ class EditorViewModel extends ChangeNotifier {
       );
       if (!stillPresent) _closedEventKeys.add(key);
     }
+    unawaited(_persistClosedEventKeys());
   }
 
   void setRecordingStatus(bool isRecording) {

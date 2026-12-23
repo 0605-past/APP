@@ -24,12 +24,13 @@ cd C:\intellect_archive_app
 
 | 檔案 | Webhook | 用途 | 狀態 |
 |------|---------|------|------|
-| ia-ai-format.json | POST `/webhook/ai-format` | 自動排版 / 知識精煉 | ✅ 使用中 |
+| ia-ai-fix.json | POST `/webhook/ai-fix` | 自動排版 / 知識精煉 | ✅ 使用中 |
 | ia-chat-with-chapter.json | POST `/webhook/chat-with-chapter` | 智慧問答 | ✅ 使用中 |
 | ia-generate-summary.json | POST `/webhook/generate-summary` | 課堂摘要 | ✅ 使用中 |
 | ia-process-image.json | POST `/webhook/process-image` | 投影片 OCR | ✅ 使用中 |
 | ia-process-link.json | POST `/webhook/process-link` | 網址摘要 | ✅ 使用中 |
 | ia-review-quiz.json | POST `/webhook/review-quiz` | 複習測驗 | ✅ 使用中 |
+| ia-suggest-terms.json | POST `/webhook/suggest-terms` | 課程術語建議 | ✅ 使用中 |
 | ia-app-data-store.json | get/save courses & chapter | 舊版 Static Data | ❌ **已退役** |
 
 > 若工作流列表裡還有 `IA - app-data-store`，請 **Deactivate**，避免與舊 Demo 混淆。
@@ -38,7 +39,7 @@ cd C:\intellect_archive_app
 
 ```powershell
 # 應能連到 webhook（回錯誤 JSON 也表示路徑存在）
-curl -X POST http://localhost:5678/webhook/ai-format -H "Content-Type: application/json" -d "{}"
+curl -X POST http://localhost:5678/webhook/ai-fix -H "Content-Type: application/json" -d "{}"
 ```
 
 課程／章節請在 App 登入後於 Supabase 驗證，見 `scripts/demo-auth-cloud.md`。

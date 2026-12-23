@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 import '../utils/content_fingerprint.dart';
 import 'account_session.dart';
+import 'closed_event_store.dart';
 import 'auth_service.dart';
 import 'chapter_content_store.dart';
 import 'chapter_sync_state_store.dart';
@@ -15,6 +19,7 @@ enum LogoutResult { signedOut, cancelled, syncFailed }
 class LogoutService {
   static Future<LogoutResult> confirmAndSignOut(BuildContext context) async {
     await AccountSession.instance.stopActiveRecording();
+    await _clearSessionTempAudio();
 
     var synced = await _trySync();
     while (!synced) {
@@ -48,11 +53,29 @@ class LogoutService {
     await ChapterContentStore.instance.clearForLogout();
     await ChapterSyncStateStore.instance.clearForLogout();
     await RecentSessionStore.instance.clearForLogout();
+    await ClosedEventStore.instance.clearForLogout();
     AccountSession.instance.detachEditor();
     await AuthService.instance.signOut();
     AccountSession.instance.bind(null);
     AccountSession.instance.unblockSync();
     return LogoutResult.signedOut;
+  }
+
+  /// 只清該帳號的課堂暫存 wav。研究目錄與使用者已下載的匯出檔都不刪。
+  static Future<void> _clearSessionTempAudio() async {
+    final userId = AccountSession.instance.userId;
+    if (userId == null || userId.isEmpty) return;
+    try {
+      await http
+          .post(
+            Uri.parse('http://localhost:8765/sessions/logout-cleanup'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({'user_id': userId}),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('Logout session temp cleanup skipped: $e');
+    }
   }
 
   static Future<bool> _trySync() async {

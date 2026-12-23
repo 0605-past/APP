@@ -5,6 +5,7 @@ import '../models/chapter_question_result.dart';
 import '../models/chat_source.dart';
 import '../models/review_question.dart';
 import '../models/studio_tool.dart';
+import '../utils/image_mime.dart';
 
 /// API 服務層 - 集中管理所有網路請求
 class ApiService {
@@ -136,10 +137,7 @@ class ApiService {
     }
   }
 
-  static String _pickTextFromMap(
-    Map<String, dynamic> data,
-    List<String> keys,
-  ) {
+  static String _pickTextFromMap(Map<String, dynamic> data, List<String> keys) {
     for (final key in keys) {
       final value = data[key];
       if (value == null) continue;
@@ -178,6 +176,40 @@ class ApiService {
 
   // 課程／章節持久化已改走 Supabase（CloudDataService）。
   // n8n 僅保留 AI 工作流（ai-format、chat、summary、process-image/link、quiz）。
+
+  /// 依課程名稱／描述，讓 AI 建議這門課可能出現的專有名詞（失敗回傳空清單，不拋錯）
+  Future<List<String>> suggestCourseTerms({
+    required String courseName,
+    String description = '',
+    String language = 'zh-TW',
+  }) async {
+    try {
+      final response = await _postJson('suggest-terms', {
+        'course_name': courseName,
+        'description': description,
+        'language': language,
+      }).timeout(const Duration(seconds: 40));
+      if (response.statusCode != 200) {
+        debugPrint('suggest-terms HTTP ${response.statusCode}');
+        return const [];
+      }
+      final parsed = _tryParseJson(utf8.decode(response.bodyBytes));
+      final dynamic raw = parsed is List
+          ? (parsed.isNotEmpty && parsed.first is Map
+                ? (parsed.first as Map)['terms']
+                : parsed)
+          : (parsed is Map ? parsed['terms'] : null);
+      if (raw is! List) return const [];
+      final seen = <String>{};
+      return raw
+          .map((e) => e.toString().trim())
+          .where((t) => t.length >= 2 && seen.add(t.toLowerCase()))
+          .toList();
+    } catch (e) {
+      debugPrint('suggest-terms error: $e');
+      return const [];
+    }
+  }
 
   /// 處理 AI 修正（ai-fix 工作流：知識精煉 / 自動排版）
   Future<String> applyAiCorrection({
@@ -267,10 +299,13 @@ class ApiService {
     }
 
     if (parsed is Map<String, dynamic>) {
-      final answer = _pickTextFromMap(
-        parsed,
-        const ['answer', 'output', 'result', 'content', 'text'],
-      );
+      final answer = _pickTextFromMap(parsed, const [
+        'answer',
+        'output',
+        'result',
+        'content',
+        'text',
+      ]);
       final sources = _parseSources(parsed['sources']);
       return ChapterQuestionResult(
         answer: answer.isNotEmpty ? answer : 'AI 無法回答這個問題。',
@@ -302,34 +337,6 @@ class ApiService {
         .toList();
   }
 
-  /// 處理向量嵌入 (向語音片段添加向量索引)
-  Future<bool> processVectorEmbedding({
-    required String fileId,
-    required String content,
-  }) async {
-    try {
-      final url = Uri.parse('$_baseUrl/webhook/ai-fix');
-      final response = await http.post(
-        url,
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({
-          "file_id": fileId,
-          "content": content,
-          "metadata": {"timestamp": DateTime.now().toIso8601String()},
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        return true;
-      } else {
-        throw Exception('Vector embedding failed: ${response.statusCode}');
-      }
-    } catch (e) {
-      debugPrint('Error processing vector embedding: $e');
-      rethrow;
-    }
-  }
-
   /// 圖片 OCR / Vision 分析
   Future<String> processImageBlock({
     required String chapterId,
@@ -342,6 +349,7 @@ class ApiService {
       'chapter_id': chapterId,
       'block_id': blockId,
       'image_base64': base64Data,
+      'mime_type': detectImageMime(base64Data, name: name),
       'name': name,
       'course_name': courseName ?? '',
     });
@@ -379,15 +387,11 @@ class ApiService {
       throw Exception('n8n 尚未建立 process-link 工作流');
     }
 
-    if (response.statusCode == 200) {
-      return _extractTextFromResponse(
-        response,
-        keys: const ['extracted_text', 'output', 'result', 'content', 'summary'],
-        actionLabel: '連結摘要',
-      );
-    }
-
-    throw Exception('連結摘要失敗 (HTTP ${response.statusCode})');
+    return _extractTextFromResponse(
+      response,
+      keys: const ['extracted_text', 'output', 'result', 'content', 'summary'],
+      actionLabel: '連結摘要',
+    );
   }
 
   /// 更新 API 伺服器 URL (用於測試或部署切換)

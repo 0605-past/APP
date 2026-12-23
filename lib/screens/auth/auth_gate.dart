@@ -5,6 +5,7 @@ import '../../services/account_session.dart';
 import '../../services/auth_service.dart';
 import '../../services/chapter_content_store.dart';
 import '../../services/chapter_sync_state_store.dart';
+import '../../services/closed_event_store.dart';
 import '../../services/course_store.dart';
 import '../../services/legacy_cache_quarantine.dart';
 import '../../services/recent_session_store.dart';
@@ -53,6 +54,7 @@ class _AuthGateState extends State<AuthGate> {
       ChapterContentStore.instance.clearForLogout();
       ChapterSyncStateStore.instance.clearForLogout();
       RecentSessionStore.instance.clearForLogout();
+      ClosedEventStore.instance.clearForLogout();
     }
     if (mounted) setState(() {});
   }
@@ -64,6 +66,7 @@ class _AuthGateState extends State<AuthGate> {
     await ChapterContentStore.instance.bindUser(uid);
     await ChapterSyncStateStore.instance.bindUser(uid);
     await RecentSessionStore.instance.bindUser(uid);
+    await ClosedEventStore.instance.bindUser(uid);
     if (!mounted) return;
     if (AuthService.instance.userId == uid) {
       setState(() => _binding = false);

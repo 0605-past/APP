@@ -12,4 +12,5 @@ class AccountStorageKeys {
   static String chapters(String userId) => 'chapter_contents_v2_$userId';
   static String recent(String userId) => 'recent_session_v2_$userId';
   static String syncState(String userId) => 'chapter_sync_v1_$userId';
+  static String closedEvents(String userId) => 'closed_events_v1_$userId';
 }

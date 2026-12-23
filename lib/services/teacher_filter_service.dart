@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'account_session.dart';
 import 'pcm_streamer.dart';
 
 /// 逐句判斷結果
@@ -90,7 +91,13 @@ class TeacherFilterService {
     }
     try {
       final r = await http
-          .post(Uri.parse('$baseUrl/sessions'))
+          .post(
+            Uri.parse('$baseUrl/sessions'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'user_id': AccountSession.instance.userId ?? '',
+            }),
+          )
           .timeout(const Duration(seconds: 5));
       if (r.statusCode != 200) return '建立場次失敗（HTTP ${r.statusCode}）';
       final sid = (jsonDecode(r.body) as Map<String, dynamic>)['session_id'];

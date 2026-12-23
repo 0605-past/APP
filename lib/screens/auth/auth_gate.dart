@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../config/supabase_config.dart';
+import '../../services/account_session.dart';
 import '../../services/auth_service.dart';
+import '../../services/chapter_content_store.dart';
+import '../../services/chapter_sync_state_store.dart';
 import '../../services/course_store.dart';
+import '../../services/legacy_cache_quarantine.dart';
 import '../../services/recent_session_store.dart';
 import '../../services/supabase_service.dart';
 import '../home_page.dart';
@@ -18,6 +22,7 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   String? _lastUserId;
+  bool _binding = false;
 
   @override
   void initState() {
@@ -37,15 +42,32 @@ class _AuthGateState extends State<AuthGate> {
     final uid = AuthService.instance.userId;
     if (uid != null && uid != _lastUserId) {
       _lastUserId = uid;
-      // 換帳號：清掉上一帳號的「繼續上課」本機紀錄
-      RecentSessionStore.instance.clear();
-      CourseStore.instance.reloadForUser();
+      _binding = true;
+      AccountSession.instance.bind(uid);
+      AccountSession.instance.unblockSync();
+      unawaitedBind(uid);
     } else if (uid == null && _lastUserId != null) {
       _lastUserId = null;
+      AccountSession.instance.bind(null);
       CourseStore.instance.clearForLogout();
-      RecentSessionStore.instance.clear();
+      ChapterContentStore.instance.clearForLogout();
+      ChapterSyncStateStore.instance.clearForLogout();
+      RecentSessionStore.instance.clearForLogout();
     }
     if (mounted) setState(() {});
+  }
+
+  Future<void> unawaitedBind(String uid) async {
+    await LegacyCacheQuarantine.isolateUnscopedCaches();
+    if (AuthService.instance.userId != uid) return;
+    await CourseStore.instance.bindUser(uid);
+    await ChapterContentStore.instance.bindUser(uid);
+    await ChapterSyncStateStore.instance.bindUser(uid);
+    await RecentSessionStore.instance.bindUser(uid);
+    if (!mounted) return;
+    if (AuthService.instance.userId == uid) {
+      setState(() => _binding = false);
+    }
   }
 
   @override
@@ -55,6 +77,11 @@ class _AuthGateState extends State<AuthGate> {
     }
     if (!AuthService.instance.isSignedIn) {
       return const LoginPage();
+    }
+    if (_binding) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
     }
     return const HomePage();
   }

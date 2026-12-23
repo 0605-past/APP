@@ -4,8 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intellect_archive_app/models/chapter.dart';
 import 'package:intellect_archive_app/models/note_block.dart';
 import 'package:intellect_archive_app/models/speech_segment.dart';
+import 'package:intellect_archive_app/services/account_session.dart';
 import 'package:intellect_archive_app/services/api_service.dart';
 import 'package:intellect_archive_app/services/chapter_content_store.dart';
+import 'package:intellect_archive_app/services/chapter_sync_state_store.dart';
 import 'package:intellect_archive_app/services/speech_recording_service.dart';
 import 'package:intellect_archive_app/utils/speech_commit_decision.dart';
 import 'package:intellect_archive_app/utils/transcript_formatter.dart';
@@ -20,6 +22,9 @@ void main() {
 
   test('record v3 event-aware results', () async {
     SharedPreferences.setMockInitialValues({});
+    AccountSession.instance.bind('event-aware-test');
+    await ChapterContentStore.instance.bindUser('event-aware-test');
+    await ChapterSyncStateStore.instance.bindUser('event-aware-test');
     final buf = StringBuffer()
       ..writeln('# v3 事件感知原始輸出')
       ..writeln()

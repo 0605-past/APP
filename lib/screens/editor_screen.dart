@@ -31,6 +31,7 @@ import '../utils/chapter_markdown_export.dart';
 import '../utils/file_download.dart';
 import '../utils/web_port_hint.dart';
 import '../services/recent_session_store.dart';
+import '../services/account_session.dart';
 
 class SpeechEditorScreen extends StatefulWidget {
   final CourseChapter? courseChapter;
@@ -237,6 +238,27 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
       courseName: selectedCourse?.name ?? widget.courseName,
       localeId: selectedCourse?.language.sttLocaleHint ?? 'zh-TW',
     );
+
+    AccountSession.instance.attachEditor(
+      stopRecording: _stopRecordingForLogout,
+      flushEditor: () async {
+        await _editorViewModel.saveChapterOnExit();
+        return !_editorViewModel.hasUnsavedCloudChanges;
+      },
+    );
+  }
+
+  Future<void> _stopRecordingForLogout() async {
+    if (_recordingService.isRecording) {
+      _recordingService.toggleRecording();
+      for (var i = 0; i < 80 && _recordingService.isRecording; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+    await _finishAudioArchive();
+    await _teacherFilter.stop();
+    _filtered.clear();
+    _teacherLocked = false;
   }
 
   // ───────── 老師聲紋過濾 ─────────
@@ -549,6 +571,7 @@ class _SpeechEditorScreenState extends State<SpeechEditorScreen> {
 
   @override
   void dispose() {
+    AccountSession.instance.detachEditor();
     unawaited(_editorViewModel.saveChapterOnExit());
     _refinementController.dispose();
     _historyScrollController.dispose();

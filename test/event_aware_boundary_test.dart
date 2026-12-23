@@ -5,8 +5,10 @@ import 'package:intellect_archive_app/models/chapter.dart';
 import 'package:intellect_archive_app/models/chat_source.dart';
 import 'package:intellect_archive_app/models/note_block.dart';
 import 'package:intellect_archive_app/models/speech_segment.dart';
+import 'package:intellect_archive_app/services/account_session.dart';
 import 'package:intellect_archive_app/services/api_service.dart';
 import 'package:intellect_archive_app/services/chapter_content_store.dart';
+import 'package:intellect_archive_app/services/chapter_sync_state_store.dart';
 import 'package:intellect_archive_app/services/speech_recording_service.dart';
 import 'package:intellect_archive_app/utils/chat_source_resolver.dart';
 import 'package:intellect_archive_app/utils/transcript_formatter.dart';
@@ -21,6 +23,9 @@ void main() {
 
   test('record boundary audit', () async {
     SharedPreferences.setMockInitialValues({});
+    AccountSession.instance.bind('event-aware-test');
+    await ChapterContentStore.instance.bindUser('event-aware-test');
+    await ChapterSyncStateStore.instance.bindUser('event-aware-test');
     final buf = StringBuffer()
       ..writeln('# 事件感知邊界查核原始輸出')
       ..writeln()

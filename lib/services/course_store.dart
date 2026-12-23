@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/course.dart';
+import 'account_session.dart';
+import 'account_storage_keys.dart';
 import 'cloud_data_service.dart';
 
 /// 全域課程資料：本機快取 + Supabase 雲端（依登入使用者隔離）
@@ -12,36 +14,52 @@ class CourseStore extends ChangeNotifier {
   CourseStore._();
   static final CourseStore instance = CourseStore._();
 
-  static const _storageKey = 'courses_v2';
   bool _loaded = false;
   bool _restoredFromCloud = false;
+  bool _cloudReadFailed = false;
   Future<void>? _loadFuture;
+  String? _userId;
   final CloudDataService _cloud = CloudDataService.instance;
 
   final List<Course> courses = [];
 
   bool get isLoaded => _loaded;
   bool get restoredFromCloud => _restoredFromCloud;
+  bool get cloudReadFailed => _cloudReadFailed;
 
   void clearRestoredFromCloudFlag() => _restoredFromCloud = false;
 
-  /// 登入後依目前使用者重載
-  Future<void> reloadForUser() async {
+  Future<void> bindUser(String? userId) async {
+    _userId = userId;
     _loaded = false;
     _loadFuture = null;
     courses.clear();
+    if (userId == null || userId.isEmpty) {
+      notifyListeners();
+      return;
+    }
     await ensureLoaded();
   }
 
-  /// 登出時清空記憶體與本機課程快取（不刪雲端）
+  /// 登入後依目前使用者重載
+  Future<void> reloadForUser() async {
+    await bindUser(AccountSession.instance.userId);
+  }
+
+  /// 登出時清空記憶體與該帳號本機課程快取（不刪雲端）
   Future<void> clearForLogout() async {
+    final userId = _userId ?? AccountSession.instance.userId;
     courses.clear();
     _loaded = false;
     _loadFuture = null;
     _restoredFromCloud = false;
+    _cloudReadFailed = false;
+    _userId = null;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_storageKey);
+      if (userId != null && userId.isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(AccountStorageKeys.courses(userId));
+      }
     } catch (e) {
       debugPrint('CourseStore clearForLogout: $e');
     }
@@ -55,36 +73,52 @@ class CourseStore extends ChangeNotifier {
   }
 
   Future<void> _loadInternal() async {
+    final token = AccountSession.instance.capture();
+    final userId = _userId ?? token.userId;
+    _userId = userId;
     try {
-      // 已登入：以雲端為準
+      if (userId == null || userId.isEmpty) {
+        courses.clear();
+        return;
+      }
       if (_cloud.isAvailable) {
-        await _restoreFromCloud();
-        if (courses.isNotEmpty) {
-          await _persist(syncCloud: false);
-        } else {
-          // 雲端空：嘗試本機匯入一次
-          await _loadFromDisk();
+        final cloudOk = await _restoreFromCloud(token);
+        if (!AccountSession.instance.isCurrent(token)) return;
+        if (cloudOk) {
           if (courses.isNotEmpty) {
-            await _cloud.upsertCourses(List<Course>.from(courses));
-            _restoredFromCloud = false;
-            debugPrint('CourseStore migrated ${courses.length} local course(s) to cloud');
+            await _persist(syncCloud: false);
+          } else {
+            // 雲端確認為空：只匯入本帳號自己的本機快取
+            await _loadFromDisk(userId);
+            if (courses.isNotEmpty && AccountSession.instance.canSync) {
+              await _cloud.upsertCourses(List<Course>.from(courses));
+              _restoredFromCloud = false;
+              debugPrint(
+                'CourseStore migrated ${courses.length} local course(s) to cloud',
+              );
+            }
           }
+        } else {
+          // 雲端讀取失敗：只用本帳號本機快取，禁止上傳
+          await _loadFromDisk(userId);
         }
       } else {
-        await _loadFromDisk().timeout(const Duration(seconds: 8));
+        await _loadFromDisk(userId).timeout(const Duration(seconds: 8));
       }
     } catch (e, st) {
       debugPrint('CourseStore ensureLoaded error: $e\n$st');
     } finally {
-      _loaded = true;
-      notifyListeners();
+      if (AccountSession.instance.isCurrent(token) || token.userId == null) {
+        _loaded = true;
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> _loadFromDisk() async {
+  Future<void> _loadFromDisk(String userId) async {
     final prefs = await SharedPreferences.getInstance()
         .timeout(const Duration(seconds: 5));
-    final raw = prefs.getString(_storageKey);
+    final raw = prefs.getString(AccountStorageKeys.courses(userId));
     courses.clear();
 
     if (raw != null && raw.isNotEmpty) {
@@ -100,43 +134,73 @@ class CourseStore extends ChangeNotifier {
     }
   }
 
-  Future<void> _restoreFromCloud() async {
+  /// 回傳是否成功讀到雲端（含雲端為空）。失敗回傳 false。
+  Future<bool> _restoreFromCloud(AccountToken token) async {
     try {
       final fromCloud =
           await _cloud.fetchCourses().timeout(const Duration(seconds: 10));
+      if (!AccountSession.instance.isCurrent(token)) return false;
       courses
         ..clear()
         ..addAll(fromCloud);
+      _cloudReadFailed = false;
       if (fromCloud.isNotEmpty) {
         _restoredFromCloud = true;
       }
       debugPrint('CourseStore loaded ${courses.length} course(s) from Supabase');
+      return true;
     } catch (e) {
+      _cloudReadFailed = true;
       debugPrint('CourseStore cloud restore failed: $e');
+      return false;
     }
   }
 
   Future<void> _persist({bool syncCloud = true}) async {
+    final userId = _userId ?? AccountSession.instance.userId;
+    if (userId == null || userId.isEmpty) return;
+    if (AccountSession.instance.userId != userId) return;
     try {
       final prefs = await SharedPreferences.getInstance()
           .timeout(const Duration(seconds: 3));
       await prefs.setString(
-        _storageKey,
+        AccountStorageKeys.courses(userId),
         jsonEncode(courses.map((c) => c.toJson()).toList()),
       );
-      if (syncCloud && _cloud.isAvailable) {
-        unawaited(_syncToCloud());
+      if (syncCloud && _cloud.isAvailable && AccountSession.instance.canSync) {
+        unawaited(_syncToCloud(AccountSession.instance.capture()));
       }
     } catch (e) {
       debugPrint('CourseStore persist error: $e');
     }
   }
 
-  Future<void> _syncToCloud() async {
+  Future<void> _syncToCloud(AccountToken token) async {
     try {
+      if (!AccountSession.instance.isCurrent(token) ||
+          !AccountSession.instance.canSync) {
+        return;
+      }
       await _cloud.upsertCourses(List<Course>.from(courses));
     } catch (e) {
       debugPrint('CourseStore cloud sync failed: $e');
+    }
+  }
+
+  Future<bool> syncNow() async {
+    if (!_cloud.isAvailable || !AccountSession.instance.canSync) return false;
+    if (_cloudReadFailed) {
+      final token = AccountSession.instance.capture();
+      final ok = await _restoreFromCloud(token);
+      if (!ok) return false;
+    }
+    try {
+      await _cloud.upsertCourses(List<Course>.from(courses));
+      await _persist(syncCloud: false);
+      return true;
+    } catch (e) {
+      debugPrint('CourseStore syncNow failed: $e');
+      return false;
     }
   }
 
@@ -174,7 +238,7 @@ class CourseStore extends ChangeNotifier {
     );
     courses.add(course);
     await _persist();
-    if (_cloud.isAvailable) {
+    if (_cloud.isAvailable && AccountSession.instance.canSync) {
       try {
         await _cloud.upsertCourse(course);
       } catch (e) {
@@ -189,7 +253,7 @@ class CourseStore extends ChangeNotifier {
     if (index < 0 || index >= courses.length) return;
     courses[index] = updated.copyWith(updatedAt: DateTime.now());
     await _persist();
-    if (_cloud.isAvailable) {
+    if (_cloud.isAvailable && AccountSession.instance.canSync) {
       try {
         await _cloud.upsertCourse(courses[index]);
       } catch (e) {
@@ -210,7 +274,7 @@ class CourseStore extends ChangeNotifier {
     final id = courses[index].id;
     courses.removeAt(index);
     await _persist();
-    if (_cloud.isAvailable) {
+    if (_cloud.isAvailable && AccountSession.instance.canSync) {
       try {
         await _cloud.deleteCourse(id);
       } catch (e) {
@@ -235,7 +299,7 @@ class CourseStore extends ChangeNotifier {
     );
     course.chapters.add(chapter);
     await _persist();
-    if (_cloud.isAvailable) {
+    if (_cloud.isAvailable && AccountSession.instance.canSync) {
       try {
         await _cloud.upsertCourse(course);
       } catch (e) {
@@ -264,7 +328,7 @@ class CourseStore extends ChangeNotifier {
     if (course == null) return;
     course.chapters.removeWhere((c) => c.id == chapterId);
     await _persist();
-    if (_cloud.isAvailable) {
+    if (_cloud.isAvailable && AccountSession.instance.canSync) {
       try {
         await _cloud.upsertCourse(course);
         await _cloud.deleteChapterContent(chapterId);
@@ -294,7 +358,7 @@ class CourseStore extends ChangeNotifier {
       lastEditedAt: DateTime.now(),
     );
     await _persist();
-    if (_cloud.isAvailable) {
+    if (_cloud.isAvailable && AccountSession.instance.canSync) {
       try {
         await _cloud.upsertCourse(course);
       } catch (e) {

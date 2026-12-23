@@ -128,8 +128,17 @@ class CloudDataService {
     String? courseId,
     String? chapterName,
     ChapterMode? chapterMode,
+    DateTime? expectedCloudUpdatedAt,
   }) async {
     if (!isAvailable) return;
+
+    if (expectedCloudUpdatedAt != null) {
+      final current = await fetchChapterContent(chapter.id);
+      if (current != null &&
+          !current.lastUpdated.isAtSameMomentAs(expectedCloudUpdatedAt)) {
+        throw StateError('雲端版本已變更，已取消覆寫');
+      }
+    }
 
     final prepared = await _prepareChapterForCloud(chapter);
     final content = {

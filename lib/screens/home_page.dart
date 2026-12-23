@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../models/course.dart';
 import '../services/auth_service.dart';
 import '../services/course_store.dart';
+import '../services/logout_service.dart';
 import '../services/recent_session_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/course_navigation.dart';
@@ -127,6 +128,7 @@ class _HomePageState extends State<HomePage> {
       builder: (context) => AlertDialog(
         title: const Text('編輯課程'),
         content: SingleChildScrollView(
+          padding: const EdgeInsets.only(top: 10),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -238,12 +240,14 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           IconButton(
-            tooltip: '直接進入編輯器',
-            icon: const Icon(Icons.dashboard_customize_outlined),
+            tooltip: '筆記',
+            icon: const Icon(Icons.edit_note_outlined),
             onPressed: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (context) => const SpeechEditorScreen()),
+                MaterialPageRoute(
+                  builder: (context) => const SpeechEditorScreen(quickNote: true),
+                ),
               );
             },
           ),
@@ -251,7 +255,7 @@ class _HomePageState extends State<HomePage> {
             tooltip: '登出',
             icon: const Icon(Icons.logout),
             onPressed: () async {
-              await AuthService.instance.signOut();
+              await LogoutService.confirmAndSignOut(context);
             },
           ),
           const SizedBox(width: 8),

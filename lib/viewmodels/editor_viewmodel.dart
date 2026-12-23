@@ -9,10 +9,13 @@ import '../models/studio_tool.dart';
 import '../models/course.dart';
 import '../models/chat_source.dart';
 import '../models/note_anchor.dart';
+import '../services/account_session.dart';
 import '../services/api_service.dart';
 import '../services/chapter_content_store.dart';
+import '../services/chapter_sync_state_store.dart';
 import '../services/cloud_data_service.dart';
 import '../utils/chapter_content_merge.dart';
+import '../utils/content_fingerprint.dart';
 import '../utils/transcript_formatter.dart';
 import '../utils/speech_commit_decision.dart';
 import '../utils/chat_source_resolver.dart';
@@ -116,8 +119,15 @@ class EditorViewModel extends ChangeNotifier {
     if (_currentChapter == null || !_currentChapter!.hasNoteContent) {
       return false;
     }
-    if (_lastCloudSyncedAt == null) return true;
-    return _currentChapter!.lastUpdated.isAfter(_lastCloudSyncedAt!);
+    final record = ChapterSyncStateStore.instance.get(_currentChapter!.id);
+    if (record == null) return true;
+    return record.dirty || record.conflictRemote != null;
+  }
+
+  Chapter? get conflictRemoteCopy {
+    final id = _currentChapter?.id;
+    if (id == null) return null;
+    return ChapterSyncStateStore.instance.get(id)?.conflictRemote;
   }
 
   String get cloudSyncTooltip {
@@ -209,13 +219,18 @@ class EditorViewModel extends ChangeNotifier {
     String name,
   ) async {
     if (_isDraft || !_cloud.isAvailable || _currentChapter == null) return;
+    if (!AccountSession.instance.canSync) return;
+    final token = AccountSession.instance.capture();
+    final chapterId = _currentChapter!.id;
     try {
       final path = await _cloud.uploadImageBlock(
-        chapterId: _currentChapter!.id,
+        chapterId: chapterId,
         blockId: blockId,
         base64Data: base64Data,
         fileName: name,
       );
+      if (!AccountSession.instance.isCurrent(token)) return;
+      if (_currentChapter?.id != chapterId) return;
       _updateBlock(blockId, (b) => b.copyWith(storageUrl: path));
     } catch (e) {
       debugPrint('Cloud image upload failed: $e');
@@ -268,6 +283,8 @@ class EditorViewModel extends ChangeNotifier {
 
   Future<void> _processBlock(String blockId) async {
     if (_currentChapter == null) return;
+    final token = AccountSession.instance.capture();
+    final chapterId = _currentChapter!.id;
 
     final block = _currentChapter!.blocks.firstWhere((b) => b.id == blockId);
 
@@ -276,7 +293,7 @@ class EditorViewModel extends ChangeNotifier {
       switch (block.type) {
         case NoteBlockType.image:
           extracted = await _apiService.processImageBlock(
-            chapterId: _currentChapter!.id,
+            chapterId: chapterId,
             blockId: blockId,
             base64Data: block.content,
             name: block.name ?? 'image',
@@ -284,13 +301,17 @@ class EditorViewModel extends ChangeNotifier {
           );
         case NoteBlockType.link:
           extracted = await _apiService.processLinkBlock(
-            chapterId: _currentChapter!.id,
+            chapterId: chapterId,
             blockId: blockId,
             url: block.content,
             courseName: _currentChapter!.courseName,
           );
         default:
           return;
+      }
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
       }
 
       _updateBlock(
@@ -302,6 +323,10 @@ class EditorViewModel extends ChangeNotifier {
         ),
       );
     } catch (e) {
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
       final message = _friendlyBlockError(e);
       _updateBlock(
         blockId,
@@ -441,48 +466,90 @@ class EditorViewModel extends ChangeNotifier {
     _chapterName = chapterName;
     notifyListeners();
 
+    final token = AccountSession.instance.capture();
     await _contentStore.ensureLoaded();
-    if (generation != _loadGeneration) return;
+    await ChapterSyncStateStore.instance.bindUser(token.userId);
+    if (generation != _loadGeneration ||
+        !AccountSession.instance.isCurrent(token)) {
+      return;
+    }
 
     final local = _contentStore.get(chapterId);
+    final record = ChapterSyncStateStore.instance.get(chapterId);
     Chapter? remote;
+    var cloudReadable = !_cloud.isAvailable;
     try {
-      final fetched = await _cloud.fetchChapterContent(chapterId);
-      if (generation != _loadGeneration) return;
-      _cloudBaseUpdatedAt = fetched?.lastUpdated;
-      if (fetched != null && fetched.hasNoteContent) {
-        remote = fetched;
+      if (_cloud.isAvailable) {
+        final fetched = await _cloud.fetchChapterContent(chapterId);
+        if (generation != _loadGeneration ||
+            !AccountSession.instance.isCurrent(token)) {
+          return;
+        }
+        cloudReadable = true;
+        _cloudBaseUpdatedAt = fetched?.lastUpdated ?? record?.cloudBaseUpdatedAt;
+        if (fetched != null && fetched.hasNoteContent) {
+          remote = fetched;
+        }
+      } else {
+        _cloudBaseUpdatedAt = record?.cloudBaseUpdatedAt;
       }
     } catch (e) {
+      cloudReadable = false;
       debugPrint('Cloud chapter load failed: $e');
     }
-    if (generation != _loadGeneration) return;
+    if (generation != _loadGeneration ||
+        !AccountSession.instance.isCurrent(token)) {
+      return;
+    }
 
-    _currentChapter = pickBestChapter(
+    if (!cloudReadable) {
+      _currentChapter = (local ??
+              Chapter(
+                id: chapterId,
+                courseName: courseName,
+                lastUpdated: DateTime.now(),
+              ))
+          .copyWith(courseName: courseName);
+      _currentError = '雲端狀態無法確認，已保留本機筆記，未覆寫雲端';
+      if (_currentChapter!.hasNoteContent) {
+        _persistLocal(markDirty: record?.dirty ?? true);
+      }
+      _finishChapterLoad(mode);
+      return;
+    }
+
+    final pick = pickChapterVersion(
       chapterId: chapterId,
       courseName: courseName,
       local: local,
       remote: remote,
+      lastSyncedHash: record?.syncedHash,
+      cloudBaseUpdatedAt: record?.cloudBaseUpdatedAt ?? _cloudBaseUpdatedAt,
+      localDirty: record?.dirty ?? false,
     );
-    // 合併雲端 storage_url 回本機有 base64 的區塊
+    _currentChapter = pick.chapter;
     if (remote != null && _currentChapter != null) {
       _currentChapter = _mergeStorageUrls(_currentChapter!, remote);
     }
     _lastCloudSyncedAt = _contentStore.cloudSyncedAt(chapterId);
 
-    if (remote != null &&
-        local != null &&
-        chapterContentWeight(remote) > chapterContentWeight(local) + 50) {
-      _currentError = '已從雲端還原較完整的筆記（本機快取較舊或為空）';
-    } else if (remote != null &&
-        local == null &&
-        _currentChapter!.hasNoteContent) {
-      _currentError = null;
-      debugPrint('Chapter $chapterId restored from cloud');
-    }
-
-    if (_currentChapter!.hasNoteContent) {
-      _persistLocal();
+    if (pick.kind == ChapterPickKind.conflict && pick.conflictRemote != null) {
+      await ChapterSyncStateStore.instance.saveConflict(
+        chapterId,
+        pick.conflictRemote!,
+      );
+      _currentError = '本機與雲端都有修改，已保留兩份，未丟棄任何一方';
+      if (_currentChapter!.hasNoteContent) {
+        _persistLocal();
+      }
+    } else if (pick.kind == ChapterPickKind.remote) {
+      _currentError = local == null ? null : '已依最後同步基準載入雲端版本';
+      if (_currentChapter!.hasNoteContent) {
+        _persistLocal(markDirty: false);
+        _markCloudSynced();
+      }
+    } else if (_currentChapter!.hasNoteContent) {
+      _persistLocal(markDirty: record?.dirty ?? local != null);
     }
 
     _finishChapterLoad(mode);
@@ -532,19 +599,46 @@ class EditorViewModel extends ChangeNotifier {
     final draft = _currentChapter!;
 
     await _contentStore.ensureLoaded();
+    await ChapterSyncStateStore.instance.bindUser(
+      AccountSession.instance.userId,
+    );
     Chapter? remote;
+    var cloudReadable = !_cloud.isAvailable;
     try {
-      final fetched = await _cloud.fetchChapterContent(chapter.id);
-      if (fetched != null && fetched.hasNoteContent) remote = fetched;
+      if (_cloud.isAvailable) {
+        final fetched = await _cloud.fetchChapterContent(chapter.id);
+        cloudReadable = true;
+        if (fetched != null && fetched.hasNoteContent) remote = fetched;
+      }
     } catch (e) {
+      cloudReadable = false;
       debugPrint('Cloud chapter load failed: $e');
     }
-    final existing = pickBestChapter(
+    if (!cloudReadable) {
+      _currentError = '雲端狀態無法確認，快速筆記未寫入該章節';
+      notifyListeners();
+      return false;
+    }
+    final record = ChapterSyncStateStore.instance.get(chapter.id);
+    final pick = pickChapterVersion(
       chapterId: chapter.id,
       courseName: course.name,
       local: _contentStore.get(chapter.id),
       remote: remote,
+      lastSyncedHash: record?.syncedHash,
+      cloudBaseUpdatedAt: record?.cloudBaseUpdatedAt,
+      localDirty: record?.dirty ?? false,
     );
+    if (pick.kind == ChapterPickKind.conflict && pick.conflictRemote != null) {
+      await ChapterSyncStateStore.instance.saveConflict(
+        chapter.id,
+        pick.conflictRemote!,
+      );
+      _currentError = '目標章節有未合併衝突，快速筆記未覆寫';
+      notifyListeners();
+      return false;
+    }
+    final existing = pick.chapter;
 
     _isDraft = false;
     _currentChapter = _appendChapter(existing, draft).copyWith(
@@ -612,18 +706,20 @@ class EditorViewModel extends ChangeNotifier {
         courseId: _courseId,
         chapterName: _chapterName,
         chapterMode: _chapterMode,
+        expectedCloudUpdatedAt: _cloudBaseUpdatedAt,
       );
       // 上傳後把 storage_url 寫回本機章節
       final refreshed = await _cloud.fetchChapterContent(_currentChapter!.id);
       if (refreshed != null) {
         _cloudBaseUpdatedAt = refreshed.lastUpdated;
         _currentChapter = _mergeStorageUrls(_currentChapter!, refreshed);
-        _persistLocal();
+        _persistLocal(markDirty: false);
       }
       _markCloudSynced();
       debugPrint('Auto-saved chapter ${_currentChapter!.id} to Supabase');
     } catch (e) {
       debugPrint('Auto-save to cloud failed: $e');
+      _persistLocal();
     }
   }
 
@@ -647,18 +743,20 @@ class EditorViewModel extends ChangeNotifier {
         courseId: _courseId,
         chapterName: _chapterName,
         chapterMode: _chapterMode,
+        expectedCloudUpdatedAt: _cloudBaseUpdatedAt,
       );
       final refreshed = await _cloud.fetchChapterContent(_currentChapter!.id);
       if (refreshed != null) {
         _cloudBaseUpdatedAt = refreshed.lastUpdated;
         _currentChapter = _mergeStorageUrls(_currentChapter!, refreshed);
-        _persistLocal();
+        _persistLocal(markDirty: false);
       }
       _markCloudSynced();
       return true;
     } catch (e) {
       _currentError = '儲存失敗: $e';
       debugPrint('Error saving chapter: $e');
+      _persistLocal();
       return false;
     } finally {
       _isProcessing = false;
@@ -679,27 +777,34 @@ class EditorViewModel extends ChangeNotifier {
 
     try {
       final remote = await _cloud.fetchChapterContent(_currentChapter!.id);
-      if (remote == null) return true;
-      if (canOverwriteCloud(
+      final record = ChapterSyncStateStore.instance.get(_currentChapter!.id);
+      final check = decideCloudOverwrite(
         local: _currentChapter!,
         remote: remote,
-        cloudBase: _cloudBaseUpdatedAt,
-      )) {
-        return true;
-      }
-
-      _cloudBaseUpdatedAt = remote.lastUpdated;
-      _currentChapter = _mergeStorageUrls(
-        remote.copyWith(courseName: _currentChapter!.courseName),
-        _currentChapter!,
+        cloudReadable: true,
+        lastSyncedHash: record?.syncedHash,
+        cloudBaseUpdatedAt: record?.cloudBaseUpdatedAt ?? _cloudBaseUpdatedAt,
       );
+      if (check.allowed) return true;
+
+      if (check.decision == CloudOverwriteDecision.conflict && remote != null) {
+        await ChapterSyncStateStore.instance.saveConflict(
+          _currentChapter!.id,
+          remote,
+        );
+        _currentError = '雲端在本機同步後又有變更，已保留兩份，未覆寫';
+      } else {
+        _currentError = check.reason;
+      }
       _persistLocal();
-      _currentError = '雲端已有較完整筆記，已保留雲端版本（未覆寫）。';
       notifyListeners();
       return false;
     } catch (e) {
-      debugPrint('Cloud overwrite check skipped: $e');
-      return true;
+      debugPrint('Cloud overwrite check failed: $e');
+      _currentError = '雲端狀態無法確認，僅已存本機快取';
+      _persistLocal();
+      notifyListeners();
+      return false;
     }
   }
 
@@ -729,15 +834,33 @@ class EditorViewModel extends ChangeNotifier {
     final at = DateTime.now();
     _lastCloudSyncedAt = at;
     _contentStore.setCloudSyncedAt(_currentChapter!.id, at);
+    unawaited(
+      ChapterSyncStateStore.instance.markSynced(
+        chapterId: _currentChapter!.id,
+        hash: chapterFingerprint(_currentChapter!),
+        cloudUpdatedAt: _cloudBaseUpdatedAt ?? at,
+      ),
+    );
     notifyListeners();
   }
 
-  void _persistLocal() {
+  void _persistLocal({bool markDirty = true}) {
     if (_currentChapter == null) return;
+    if (!AccountSession.instance.isBound && !_isDraft) return;
     _currentChapter = _currentChapter!.copyWith(lastUpdated: DateTime.now());
     if (hasContent) _showChapterGuide = false;
     if (_isDraft) return;
     _contentStore.save(_currentChapter!);
+    if (markDirty && _currentChapter!.hasNoteContent) {
+      final hash = chapterFingerprint(_currentChapter!);
+      final record = ChapterSyncStateStore.instance.get(_currentChapter!.id);
+      if (record?.syncedHash == hash && record?.conflictRemote == null) {
+        return;
+      }
+      unawaited(
+        ChapterSyncStateStore.instance.markDirty(_currentChapter!.id, hash),
+      );
+    }
   }
 
   SpeechCommitAction addSpeechSegment(
@@ -900,12 +1023,18 @@ class EditorViewModel extends ChangeNotifier {
     _isProcessing = true;
     notifyListeners();
 
+    final token = AccountSession.instance.capture();
+    final chapterId = _currentChapter!.id;
     try {
       _studioResult = await _apiService.callStudioTool(
         tool: tool,
-        chapterId: _currentChapter!.id,
+        chapterId: chapterId,
         context: aiContext,
       );
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
 
       if (_studioResult != null &&
           _studioResult!.trim().isNotEmpty &&
@@ -918,11 +1047,17 @@ class EditorViewModel extends ChangeNotifier {
         _persistLocal();
       }
     } catch (e) {
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
       _studioError = e.toString().replaceFirst('Exception: ', '');
       debugPrint('Studio tool error: $e');
     } finally {
-      _isProcessing = false;
-      notifyListeners();
+      if (AccountSession.instance.isCurrent(token)) {
+        _isProcessing = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -950,6 +1085,8 @@ class EditorViewModel extends ChangeNotifier {
           preserveMarkdown: preserveMarkdown,
         );
 
+        final token = AccountSession.instance.capture();
+        final chapterId = _currentChapter!.id;
         try {
           formatted = await _apiService.applyAiCorrection(
             instruction: autoFormatInstruction(
@@ -967,6 +1104,10 @@ class EditorViewModel extends ChangeNotifier {
           );
         } catch (e) {
           debugPrint('AI format fallback to local: $e');
+        }
+        if (!AccountSession.instance.isCurrent(token) ||
+            _currentChapter?.id != chapterId) {
+          return;
         }
 
         if (formatted.trim().isEmpty && !preserveMarkdown) {
@@ -1016,11 +1157,17 @@ class EditorViewModel extends ChangeNotifier {
     _studioError = null;
     notifyListeners();
 
+    final token = AccountSession.instance.capture();
+    final chapterId = _currentChapter!.id;
     try {
       final fixedText = await _apiService.applyAiCorrection(
         instruction: instruction,
         transcript: aiContext,
       );
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
 
       final newSegments = <SpeechSegment>[];
       for (final line in fixedText.split('\n')) {
@@ -1040,11 +1187,17 @@ class EditorViewModel extends ChangeNotifier {
       _currentChapter = _currentChapter!.copyWith(segments: newSegments);
       _persistLocal();
     } catch (e) {
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
       _currentError = 'AI 修正失敗: $e';
       debugPrint('Error in AI correction: $e');
     } finally {
-      _isProcessing = false;
-      notifyListeners();
+      if (AccountSession.instance.isCurrent(token)) {
+        _isProcessing = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1059,18 +1212,24 @@ class EditorViewModel extends ChangeNotifier {
     _currentError = null;
     notifyListeners();
 
+    final token = AccountSession.instance.capture();
+    final chapterId = _currentChapter!.id;
     try {
       final context = aiContext;
       final hasChapterContent = context.trim().isNotEmpty;
 
       final result = await _apiService.askChapterQuestion(
-        chapterId: _currentChapter!.id,
+        chapterId: chapterId,
         userQuestion: question,
         context: context,
         courseName: _courseName ?? _currentChapter!.courseName,
         hasChapterContent: hasChapterContent,
         terminology: _courseTerminology,
       );
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
 
       _chatHistory.add(
         ChatMessage(
@@ -1085,6 +1244,10 @@ class EditorViewModel extends ChangeNotifier {
         ),
       );
     } catch (e) {
+      if (!AccountSession.instance.isCurrent(token) ||
+          _currentChapter?.id != chapterId) {
+        return;
+      }
       final message = e.toString().replaceFirst('Exception: ', '');
       final isLocalError =
           message.contains('筆記內容為空') ||
@@ -1121,8 +1284,10 @@ class EditorViewModel extends ChangeNotifier {
       _currentError = '提問失敗: $e';
       debugPrint('Error asking question: $e');
     } finally {
-      _isProcessing = false;
-      notifyListeners();
+      if (AccountSession.instance.isCurrent(token)) {
+        _isProcessing = false;
+        notifyListeners();
+      }
     }
   }
 

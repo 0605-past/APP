@@ -265,4 +265,9 @@ void main() {
     );
     expect(localWins.kind, ChapterPickKind.local);
   });
+
+  test('FNV-1a 64 在 Web 可表示的實作下維持標準向量', () {
+    expect(fnv1a64(''), 'cbf29ce484222325');
+    expect(fnv1a64('a'), 'af63dc4c8601ec8c');
+  });
 }

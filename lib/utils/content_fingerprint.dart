@@ -29,12 +29,14 @@ String chapterFingerprint(Chapter chapter) {
   return fnv1a64(jsonEncode(payload));
 }
 
+/// FNV-1a 64-bit。用 BigInt，避免 Flutter Web 無法精確表示 64 位整數字面值。
 String fnv1a64(String input) {
-  const int prime = 0x100000001b3;
-  var hash = 0xcbf29ce484222325;
+  final prime = BigInt.parse('100000001b3', radix: 16);
+  final mask = BigInt.parse('ffffffffffffffff', radix: 16);
+  var hash = BigInt.parse('cbf29ce484222325', radix: 16);
   for (final unit in utf8.encode(input)) {
-    hash ^= unit;
-    hash = (hash * prime) & 0xFFFFFFFFFFFFFFFF;
+    hash ^= BigInt.from(unit);
+    hash = (hash * prime) & mask;
   }
   return hash.toRadixString(16).padLeft(16, '0');
 }

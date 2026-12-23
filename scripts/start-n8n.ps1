@@ -1,4 +1,4 @@
-# Intellect Archive - start n8n (loads config/local.env reliably)
+﻿# Intellect Archive - start n8n (loads config/local.env reliably)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
@@ -12,6 +12,7 @@ $env:N8N_EDITOR_BASE_URL = 'http://127.0.0.1:5678/'
 $env:N8N_WEBHOOK_URL = 'http://127.0.0.1:5678/'
 $env:GENERIC_TIMEZONE = 'Asia/Taipei'
 $env:TZ = 'Asia/Taipei'
+# n8n 2.39.6 的 REST CORS 會回寫請求 Origin；Webhook 實際限制看節點 allowedOrigins。
 $env:N8N_CORS_ORIGIN = 'http://127.0.0.1:8080,http://localhost:8080'
 $env:N8N_BLOCK_ENV_ACCESS_IN_NODE = 'false'
 $env:N8N_BLOCK_ENV_ACCESS_IN_EXPRESSIONS = 'false'

@@ -20,6 +20,8 @@ cd C:\intellect_archive_app
 
 瀏覽器開 http://localhost:5678 ，匯入 AI 工作流並 Active。
 
+Webhook 的 Allowed Origins 應為 `http://127.0.0.1:8080,http://localhost:8080`。`scripts/start-n8n.ps1` 仍會設定 `N8N_CORS_ORIGIN`，但 n8n 2.39.6 的 Webhook CORS 以節點 `allowedOrigins` 為準。
+
 ## 工作流清單（v_4）
 
 | 檔案 | Webhook | 用途 | 狀態 |

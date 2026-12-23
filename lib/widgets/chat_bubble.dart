@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/chat_source.dart';
 import '../theme/app_theme.dart';
+import '../utils/open_link.dart';
 import 'notebook_markdown_body.dart';
 
 /// 聊天氣泡 Widget
@@ -10,6 +11,7 @@ class ChatBubble extends StatelessWidget {
   final bool isUser;
   final List<ChatSource> sources;
   final ValueChanged<ChatSource>? onSourceTap;
+  final bool chapterQa;
 
   const ChatBubble({
     super.key,
@@ -17,6 +19,7 @@ class ChatBubble extends StatelessWidget {
     required this.isUser,
     this.sources = const [],
     this.onSourceTap,
+    this.chapterQa = false,
   });
 
   @override
@@ -57,7 +60,7 @@ class ChatBubble extends StatelessWidget {
                   if (!isUser && sources.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     Text(
-                      '引用出處',
+                      '引用出處（來源定位通過，不代表回答內容已被引用支持）',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -69,6 +72,18 @@ class ChatBubble extends StatelessWidget {
                       spacing: 6,
                       runSpacing: 6,
                       children: sources.map(_sourceChip).toList(),
+                    ),
+                  ] else if (!isUser &&
+                      chapterQa &&
+                      !content.trimLeft().startsWith('❌')) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      '此回答未找到可驗證的課堂來源',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textMuted.withValues(alpha: 0.95),
+                      ),
                     ),
                   ],
                 ],
@@ -107,7 +122,7 @@ class ChatBubble extends StatelessWidget {
       'image' || 'slide' => Icons.image_outlined,
       _ => Icons.bookmark_outline,
     };
-    final tappable = onSourceTap != null;
+    final tappable = onSourceTap != null && source.verified;
 
     final chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -115,7 +130,9 @@ class ChatBubble extends StatelessWidget {
         color: AppColors.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: tappable ? AppColors.accentTeal.withValues(alpha: 0.45) : AppColors.border,
+          color: tappable
+              ? AppColors.accentTeal.withValues(alpha: 0.45)
+              : AppColors.border,
         ),
       ),
       child: Row(
@@ -128,7 +145,9 @@ class ChatBubble extends StatelessWidget {
               source.label,
               style: TextStyle(
                 fontSize: 11,
-                color: tappable ? AppColors.accentTeal : AppColors.textSecondary,
+                color: tappable
+                    ? AppColors.accentTeal
+                    : AppColors.textSecondary,
                 decoration: tappable ? TextDecoration.underline : null,
                 decorationColor: AppColors.accentTeal.withValues(alpha: 0.5),
               ),
@@ -147,7 +166,7 @@ class ChatBubble extends StatelessWidget {
       ),
     );
 
-    return Tooltip(
+    final sourceChip = Tooltip(
       message: tappable
           ? '點擊跳至筆記：${source.snippet ?? source.label}'
           : (source.snippet ?? source.label),
@@ -162,5 +181,31 @@ class ChatBubble extends StatelessWidget {
             )
           : chip,
     );
+
+    final url = _linkOf(source);
+    if (url == null) return sourceChip;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: sourceChip),
+        IconButton(
+          onPressed: () => openWebLink(url),
+          icon: const Icon(Icons.public, size: 14),
+          tooltip: '在新分頁開啟網頁',
+          color: AppColors.accent,
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+        ),
+      ],
+    );
+  }
+
+  String? _linkOf(ChatSource source) {
+    for (final candidate in [source.label, source.snippet ?? '']) {
+      final match = RegExp(r'https?://\S+').firstMatch(candidate);
+      if (match != null) return match.group(0);
+    }
+    return null;
   }
 }

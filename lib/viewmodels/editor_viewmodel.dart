@@ -972,9 +972,9 @@ class EditorViewModel extends ChangeNotifier {
   }
 
   void jumpToSource(ChatSource source) {
-    final target = resolveChatSource(source, segments, blocks);
-    if (target == null) return;
-    jumpToAnchor(target);
+    final verified = verifyChatSource(source, segments, blocks);
+    if (!verified.accepted || verified.anchor == null) return;
+    jumpToAnchor(verified.anchor!);
   }
 
   void _flashAnchorHighlight(NoteAnchorTarget target) {
@@ -1236,6 +1236,7 @@ class EditorViewModel extends ChangeNotifier {
           role: 'ai',
           content: result.answer,
           timestamp: DateTime.now(),
+          chapterQa: hasChapterContent,
           sources: enrichChatSources(
             result.sources,
             _currentChapter!.segments,

@@ -87,8 +87,11 @@ class Chapter {
   String buildAiContext() {
     final parts = <String>[];
 
-    final transcript = segments.map((s) => s.content).join('\n').trim();
-    if (transcript.isNotEmpty) {
+    if (segments.isNotEmpty) {
+      final transcript = [
+        for (var i = 0; i < segments.length; i++)
+          '[segment_id=${segments[i].id}] 第${i + 1}段：${segments[i].content}',
+      ].join('\n');
       parts.add('【課堂逐字稿】\n$transcript');
     }
 
@@ -98,28 +101,28 @@ class Chapter {
       switch (block.type) {
         case NoteBlockType.text:
           if (body != null && body.isNotEmpty) {
-            parts.add('【文字筆記】\n$body');
+            parts.add('【文字筆記 — block_id=${block.id}】\n$body');
           } else if (block.content.trim().isNotEmpty) {
-            parts.add('【文字筆記】\n${block.content.trim()}');
+            parts.add('【文字筆記 — block_id=${block.id}】\n${block.content.trim()}');
           }
         case NoteBlockType.image:
           parts.add(
-            '【投影片 / 白板 — ${block.name ?? '圖片'}】\n'
+            '【投影片 / 白板 — block_id=${block.id} — ${block.name ?? '圖片'}】\n'
             '${body ?? '（圖片尚未 OCR 分析）'}',
           );
         case NoteBlockType.link:
           parts.add(
-            '【參考連結 — ${block.content}】\n'
+            '【參考連結 — block_id=${block.id} — ${block.content}】\n'
             '${body ?? block.content}',
           );
         case NoteBlockType.audio:
           parts.add(
-            '【音訊 — ${block.name ?? '錄音'}】\n'
+            '【音訊 — block_id=${block.id} — ${block.name ?? '錄音'}】\n'
             '${body ?? '（尚未轉錄）'}',
           );
         case NoteBlockType.video:
           parts.add(
-            '【影片 — ${block.name ?? block.content}】\n'
+            '【影片 — block_id=${block.id} — ${block.name ?? block.content}】\n'
             '${body ?? '（尚未分析）'}',
           );
       }

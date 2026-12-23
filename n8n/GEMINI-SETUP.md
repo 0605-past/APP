@@ -15,17 +15,17 @@
 
 1. 點開 **Gemini 2.5 Flash** 子節點
 2. Credential 選 **Gemini Intellect Archive**
-3. Model 確認是 **`models/gemini-2.5-flash`** 或 **`models/gemini-2.5-flash-lite`**
+3. Model 確認是 **`models/gemini-2.5-flash`**。Flash-Lite 是先前誤設定，不再使用。
 
 ## 3. 模型對照
 
 | 工作流 | 模型 |
 |--------|------|
 | ai-fix, chat, summary | `gemini-2.5-flash` |
-| process-link | `gemini-2.5-flash-lite`（較省配額） |
+| process-link | `gemini-2.5-flash` |
 | process-image | `gemini-2.5-flash`（Vision，用環境變數 Key） |
 
-要全部改成 Flash-lite：把各 JSON 裡 `models/gemini-2.5-flash` 改成 `models/gemini-2.5-flash-lite`。
+七條現行 AI 工作流一律使用 `models/gemini-2.5-flash`。不要改回 Flash-Lite。
 
 ## 4. AI Agent 基本流程
 

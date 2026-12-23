@@ -106,18 +106,18 @@ App 送出的欄位：`has_chapter_content`、`answer_mode`（`general` | `chapt
 回答正文後另起一行（**Format Response** 節點會解析並剝離）：
 
 ```
-SOURCES_JSON:{"sources":[{"type":"segment","label":"第3段","snippet":"15字內摘錄","segment_index":2},{"type":"image","label":"第1張投影片","snippet":"15字內摘錄","block_id":""}]}
+SOURCES_JSON:{"sources":[{"type":"segment","label":"第3段","snippet":"逐字原文摘錄","segment_id":"上下文中的真實段落ID"},{"type":"image","label":"第1張投影片","snippet":"逐字原文摘錄","block_id":"上下文中的真實區塊ID"}]}
 ```
 
 | 欄位 | 說明 |
 |------|------|
 | `type` | `segment` \| `image` \| `link` |
 | `label` | 人類可讀，如「第 2 段」「第 1 張投影片」 |
-| `snippet` | 原文 8～20 字摘錄 |
-| `segment_index` | **從 0 起算**（第 1 段 = 0，第 3 段 = 2） |
-| `block_id` | 可選；投影片盡量附檔名，App 亦會用 label 模糊比對 |
+| `snippet` | 該來源中連續出現的逐字原文，不可改寫 |
+| `segment_id` | 必須抄自本次上下文的 `[segment_id=...]` |
+| `block_id` | 必須抄自本次上下文的 `block_id=...` |
 
-App 端 `enrichChatSources()` 會把出處對應到可點擊跳轉的段次或投影片。
+App 端只有在來源 ID 與摘錄一致，或摘錄能在本次上下文唯一重定位時，才顯示可跳轉出處。索引或標籤本身不能當成已驗證來源。來源定位通過不代表回答內容已被引用支持。
 
 **溫度**：0.35
 
@@ -172,7 +172,7 @@ App 端 `enrichChatSources()` 會把出處對應到可點擊跳轉的段次或�
 ## 5. process-link（參考連結摘要）
 
 **Webhook**：`POST /webhook/process-link`  
-**模型**：`gemini-2.5-flash-lite`（較快、較省配額）  
+**模型**：`gemini-2.5-flash`  
 **流程**：Fetch 網頁 → 剝 HTML → 前 12000 字送 AI
 
 ### 輸出結構

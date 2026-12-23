@@ -7,6 +7,12 @@ void main() {
     expect(sanitizeSttTranscript('謝謝謝謝謝謝'), '');
     expect(sanitizeSttTranscript('謝謝。謝謝。謝謝。'), '');
     expect(sanitizeSttTranscript('那就掰掰了謝謝觀看感謝觀看'), '那就掰掰了');
+    expect(sanitizeSttTranscript('請多多'), '');
+    expect(sanitizeSttTranscript('我都會想到這場課堂內容。'), '我都會想到。');
+    expect(
+      sanitizeSttTranscript('對，巨量資料分析。', courseName: '巨量資料分析'),
+      '對。',
+    );
     expect(sanitizeSttTranscript('作詞・作曲・編曲'), '');
     expect(sanitizeSttTranscript('編曲'), '');
   });

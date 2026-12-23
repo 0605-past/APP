@@ -30,8 +30,14 @@ PAD_SEC = 0.25             # 句子前後多留一點，避免吃字
 _HALLUCINATIONS = [
     "字幕由", "請不吝點贊", "訂閱", "謝謝觀看", "感謝觀看", "謝謝大家", "Amara.org",
     "中文字幕", "字幕志願者", "明鏡", "點贊", "打賞", "謝謝收看", "請訂閱",
-    "作詞・作曲・編曲", "作詞作曲編曲", "請多多指教",
+    "作詞・作曲・編曲", "作詞作曲編曲", "請多多指教", "請多多",
 ]
+_PROMPT_TAILS = (
+    "以下是繁體中文的大學課堂內容",
+    "大學課堂內容",
+    "這場課堂內容",
+    "這堂課堂內容",
+)
 _PUNCT_ONLY = re.compile(r"^[\s。．，、！？!?；;：:…·.\-—_~～（）()]+$")
 _THANKS_ONLY = re.compile(
     r"^(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝)"
@@ -132,7 +138,8 @@ def clean_transcript(text: str) -> str:
     text = "".join(ch for ch in text if ch == "\n" or ch >= " ")
     for bad in (
         "謝謝觀看", "感謝觀看", "謝謝大家", "感謝大家", "謝謝收看", "請訂閱", "字幕由",
-        "以下是繁體中文的大學課堂內容", "大學課堂內容", "作詞・作曲・編曲", "作詞作曲編曲",
+        "以下是繁體中文的大學課堂內容", "大學課堂內容", "這場課堂內容", "這堂課堂內容",
+        "作詞・作曲・編曲", "作詞作曲編曲", "請多多指教",
     ):
         text = text.replace(bad, "")
     text = _collapse_repeats(text.strip())
@@ -153,6 +160,8 @@ def clean_transcript(text: str) -> str:
         return ""
     if re.fullmatch(r"[作詞作曲編曲・\s]+", text):
         return ""
+    if re.fullmatch(r"請多多[。．.!！…\s]*", text):
+        return ""
     for bad in _HALLUCINATIONS:
         if bad in text and len(text) < 24:
             return ""
@@ -172,6 +181,16 @@ def strip_prompt_leak(text: str, course: str = "") -> str:
         text = text.replace(f"({course})", "")
         text = text.replace(f"（{course}", "")
         text = text.replace(f"({course}", "")
+        # 短回應後面常黏上課程名，例如「對，巨量資料分析。」
+        text = re.sub(
+            rf"^(.{{1,4}})[，,、\s]+{re.escape(course)}[。．.!！…\s]*$",
+            r"\1。",
+            text,
+        )
+        if re.fullmatch(rf"{re.escape(course)}[。．.!！…\s]*", text):
+            return ""
+    for tail in _PROMPT_TAILS:
+        text = text.replace(tail, "")
     return clean_transcript(text)
 
 

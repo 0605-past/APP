@@ -13,6 +13,10 @@ def test_thanks_hallucination_dropped() -> None:
     assert clean_transcript("編曲") == ""
     assert strip_prompt_leak("這樣（巨量資料分析", "巨量資料分析") == "這樣"
     assert strip_prompt_leak("這邊是有概念（巨量資料分析）。", "巨量資料分析") == "這邊是有概念。"
+    assert strip_prompt_leak("對，巨量資料分析。", "巨量資料分析") == "對。"
+    assert strip_prompt_leak("巨量資料分析。", "巨量資料分析") == ""
+    assert clean_transcript("請多多") == ""
+    assert clean_transcript("我都會想到這場課堂內容。") == "我都會想到。"
 
 
 def test_punct_and_garbage_dropped() -> None:

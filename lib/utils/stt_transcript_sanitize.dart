@@ -18,6 +18,13 @@ String sanitizeSttTranscript(String text, {String? courseName}) {
     result = result.replaceAll('($course)', '');
     result = result.replaceAll('（$course', '');
     result = result.replaceAll('($course', '');
+    result = result.replaceAllMapped(
+      RegExp('^(.{1,4})[，,、\\s]+${RegExp.escape(course)}[。．.!！…\\s]*\$'),
+      (m) => '${m.group(1)}。',
+    );
+    if (RegExp('^${RegExp.escape(course)}[。．.!！…\\s]*\$').hasMatch(result)) {
+      return '';
+    }
   }
   if (result.isEmpty) return '';
   result = result.replaceAll(RegExp(r'[\u0000-\u0008\u000B\u000C\u000E-\u001F]'), '');
@@ -31,8 +38,11 @@ String sanitizeSttTranscript(String text, {String? courseName}) {
     '字幕由',
     '以下是繁體中文的大學課堂內容',
     '大學課堂內容',
+    '這場課堂內容',
+    '這堂課堂內容',
     '作詞・作曲・編曲',
     '作詞作曲編曲',
+    '請多多指教',
   ]) {
     result = result.replaceAll(bad, '');
   }
@@ -51,6 +61,7 @@ String sanitizeSttTranscript(String text, {String? courseName}) {
   if (_thanksOnly.hasMatch(result)) return '';
   if (_kanaOnly.hasMatch(result)) return '';
   if (RegExp(r'^[作詞作曲編曲・\s]+$').hasMatch(result)) return '';
+  if (RegExp(r'^請多多[。．.!！…\s]*$').hasMatch(result)) return '';
   final compact = result.replaceAll(RegExp(r'\s+'), '');
   if (compact.isNotEmpty) {
     final kept = compact.runes.where((r) {

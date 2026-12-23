@@ -21,6 +21,11 @@ def test_punct_and_garbage_dropped() -> None:
     assert clean_transcript("はい。") == ""
     assert clean_transcript("インカインシー") == ""
     assert clean_transcript("競賽有拿槍\ufffd") == "競賽有拿槍"
+    assert (
+        clean_transcript("還是把它踢下來（趕快把它踢下來（等一下就放掉（")
+        == "還是把它踢下來，趕快把它踢下來，等一下就放掉"
+    )
+    assert clean_transcript("（（（") == ""
 
 
 def test_repeats_collapsed() -> None:

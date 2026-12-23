@@ -32,7 +32,7 @@ _HALLUCINATIONS = [
     "中文字幕", "字幕志願者", "明鏡", "點贊", "打賞", "謝謝收看", "請訂閱",
     "作詞・作曲・編曲", "作詞作曲編曲", "請多多指教",
 ]
-_PUNCT_ONLY = re.compile(r"^[\s。．，、！？!?；;：:…·.\-—_~～]+$")
+_PUNCT_ONLY = re.compile(r"^[\s。．，、！？!?；;：:…·.\-—_~～（）()]+$")
 _THANKS_ONLY = re.compile(
     r"^(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝)"
     r"(?:[。．.!！…\s]*(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝))*"
@@ -137,9 +137,10 @@ def clean_transcript(text: str) -> str:
         text = text.replace(bad, "")
     text = _collapse_repeats(text.strip())
     text = _fullwidth_punct(text)
+    text = _repair_unmatched_parens(text)
     text = re.sub(r"[。．]{2,}", "。", text)
     text = re.sub(r"[，,]{2,}", "，", text)
-    text = text.strip(" ，,")
+    text = text.strip(" ，,（(")
     thanks = r"(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝)(?![\u3400-\u9fffA-Za-z0-9])"
     text = re.sub(rf"^(?:{thanks}[。．.!！…\s，,]*)+", "", text)
     text = re.sub(rf"(?:[。．.!！…\s，,]+{thanks})+[。．.!！…\s]*$", "", text)
@@ -191,6 +192,21 @@ def suppress_echo(previous: str, current: str) -> str:
     if len(cur_n) >= 6 and prev_n.endswith(cur_n):
         return ""
     return current
+
+
+def _repair_unmatched_parens(text: str) -> str:
+    """Whisper 幻覺常留下不成對的括號，改成逗號以免看起來像亂碼。"""
+    extra = (text.count("（") + text.count("(")) - (text.count("）") + text.count(")"))
+    if extra <= 0:
+        return text
+    chars = list(text)
+    for i in range(len(chars) - 1, -1, -1):
+        if extra <= 0:
+            break
+        if chars[i] in "（(":
+            chars[i] = "，"
+            extra -= 1
+    return "".join(chars)
 
 
 def _fullwidth_punct(text: str) -> str:

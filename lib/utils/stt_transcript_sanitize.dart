@@ -1,7 +1,7 @@
 /// Whisper／Chrome 定稿後的保守清理：去掉幻覺「謝謝」、純標點、亂碼與句內重複。
 /// 不在這裡刪除「不同事件、同一句話」的刻意重複，那一層仍由事件寫入決策處理。
 
-final _punctOnly = RegExp(r'^[\s。．，、！？!?；;：:…·.\-—_~～]+$');
+final _punctOnly = RegExp(r'^[\s。．，、！？!?；;：:…·.\-—_~～（）()]+$');
 final _thanksOnly = RegExp(
   r'^(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝)'
   r'(?:[。．.!！…\s]*(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝))*'
@@ -38,14 +38,15 @@ String sanitizeSttTranscript(String text, {String? courseName}) {
   }
   result = _collapseRepeats(result);
   result = _fullwidthPunct(result);
+  result = _repairUnmatchedParens(result);
   result = result.replaceAll(RegExp(r'[。．]{2,}'), '。');
   result = result.replaceAll(RegExp(r'[，,]{2,}'), '，');
-  result = result.replaceAll(RegExp(r'^[，,\s]+|[，,\s]+$'), '');
+  result = result.replaceAll(RegExp(r'^[，,\s（(]+|[，,\s（(]+$'), '');
   const thanks =
       r'(?:謝謝大家|感謝大家|謝謝收看|謝謝觀看|感謝觀看|多謝|謝謝|感謝)(?![\u3400-\u9fffA-Za-z0-9])';
   result = result.replaceAll(RegExp('^(?:$thanks[。．.!！…\\s，,]*)+'), '');
   result = result.replaceAll(RegExp('(?:[。．.!！…\\s，,]+$thanks)+[。．.!！…\\s]*\$'), '');
-  result = result.replaceAll(RegExp(r'^[，,\s]+|[，,\s]+$'), '');
+  result = result.replaceAll(RegExp(r'^[，,\s（(]+|[，,\s（(]+$'), '');
   if (result.isEmpty || _punctOnly.hasMatch(result)) return '';
   if (_thanksOnly.hasMatch(result)) return '';
   if (_kanaOnly.hasMatch(result)) return '';
@@ -92,6 +93,21 @@ String _collapseRepeats(String text) {
     }
   }
   return current;
+}
+
+String _repairUnmatchedParens(String text) {
+  var extra =
+      RegExp(r'[（(]').allMatches(text).length -
+      RegExp(r'[）)]').allMatches(text).length;
+  if (extra <= 0) return text;
+  final chars = text.split('');
+  for (var i = chars.length - 1; i >= 0 && extra > 0; i--) {
+    if (chars[i] == '（' || chars[i] == '(') {
+      chars[i] = '，';
+      extra--;
+    }
+  }
+  return chars.join();
 }
 
 String _fullwidthPunct(String text) {

@@ -29,6 +29,11 @@ void main() {
     expect(sanitizeSttTranscript('競賽有拿槍\uFFFD'), '競賽有拿槍');
     expect(sanitizeSttTranscript('はい。'), '');
     expect(sanitizeSttTranscript('インカインシー'), '');
+    expect(
+      sanitizeSttTranscript('還是把它踢下來（趕快把它踢下來（等一下就放掉（'),
+      '還是把它踢下來，趕快把它踢下來，等一下就放掉',
+    );
+    expect(sanitizeSttTranscript('（（（'), '');
   });
 
   test('同一句重複多次會收成一次', () {

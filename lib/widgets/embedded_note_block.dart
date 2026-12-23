@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import '../models/note_block.dart';
 import '../theme/app_theme.dart';
+import '../utils/note_image_bytes.dart';
 
 /// 嵌入筆記本中的區塊（圖片縮圖、點擊放大；OCR 描述隱藏）
 class EmbeddedNoteBlock extends StatelessWidget {
@@ -207,19 +207,19 @@ class EmbeddedNoteBlock extends StatelessWidget {
       );
     }
 
-    if (block.content.isEmpty) return const SizedBox.shrink();
-
-    try {
-      return RepaintBoundary(
-        child: _CachedMemoryImage(
-          contentKey: block.content,
-          compact: compact,
-          name: block.name,
-        ),
-      );
-    } catch (_) {
+    if (block.content.isEmpty &&
+        (block.storageUrl == null || block.storageUrl!.isEmpty)) {
       return const SizedBox.shrink();
     }
+
+    return RepaintBoundary(
+      child: _CachedMemoryImage(
+        contentKey: block.content,
+        storageUrl: block.storageUrl,
+        compact: compact,
+        name: block.name,
+      ),
+    );
   }
 
   Widget _buildLink(BuildContext context) {
@@ -325,11 +325,13 @@ class EmbeddedNoteBlock extends StatelessWidget {
 
 class _CachedMemoryImage extends StatefulWidget {
   final String contentKey;
+  final String? storageUrl;
   final bool compact;
   final String? name;
 
   const _CachedMemoryImage({
     required this.contentKey,
+    this.storageUrl,
     required this.compact,
     this.name,
   });
@@ -339,47 +341,60 @@ class _CachedMemoryImage extends StatefulWidget {
 }
 
 class _CachedMemoryImageState extends State<_CachedMemoryImage> {
-  Uint8List? _bytes;
-  String? _cachedKey;
-
-  Uint8List? _decode() {
-    if (widget.contentKey.isEmpty) return null;
-    if (_cachedKey != widget.contentKey) {
-      _cachedKey = widget.contentKey;
-      _bytes = null;
-    }
-    _bytes ??= base64Decode(widget.contentKey);
-    return _bytes;
-  }
+  late final Future<Uint8List?> _future = resolveRawImageBytes(
+    content: widget.contentKey,
+    storageUrl: widget.storageUrl,
+  );
 
   @override
   Widget build(BuildContext context) {
-    final bytes = _decode();
-    if (bytes == null) return const SizedBox.shrink();
+    return FutureBuilder<Uint8List?>(
+      future: _future,
+      builder: (context, snap) {
+        final bytes = snap.data;
+        if (bytes == null || bytes.isEmpty) {
+          if (snap.connectionState == ConnectionState.waiting) {
+            return SizedBox(
+              height: widget.compact ? 72 : 80,
+              child: const Center(
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            );
+          }
+          return const SizedBox.shrink();
+        }
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Image.memory(
-          bytes,
-          fit: widget.compact ? BoxFit.cover : BoxFit.contain,
-          gaplessPlayback: true,
-          errorBuilder: (_, __, ___) => SizedBox(
-            height: widget.compact ? 72 : 80,
-            child: const Center(child: Icon(Icons.broken_image_outlined)),
-          ),
-        ),
-        if (!widget.compact && widget.name != null && widget.name!.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            color: AppColors.surfaceElevated.withValues(alpha: 0.5),
-            child: Text(
-              widget.name!,
-              style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Image.memory(
+              bytes,
+              fit: widget.compact ? BoxFit.cover : BoxFit.contain,
+              gaplessPlayback: true,
+              errorBuilder: (_, __, ___) => SizedBox(
+                height: widget.compact ? 72 : 80,
+                child: const Center(child: Icon(Icons.broken_image_outlined)),
+              ),
             ),
-          ),
-      ],
+            if (!widget.compact &&
+                widget.name != null &&
+                widget.name!.isNotEmpty)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                color: AppColors.surfaceElevated.withValues(alpha: 0.5),
+                child: Text(
+                  widget.name!,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

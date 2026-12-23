@@ -9,7 +9,9 @@
       "deviceId": "chrome",
       "toolArgs": [
         "--web-port=8080",
-        "--dart-define=API_BASE_URL=http://localhost:5678"
+        "--dart-define=API_BASE_URL=http://localhost:5678",
+        "--dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co",
+        "--dart-define=SUPABASE_ANON_KEY=YOUR_ANON_KEY"
       ]
     },
     {
@@ -21,7 +23,9 @@
       "preLaunchTask": "n8n: start (localhost:5678)",
       "toolArgs": [
         "--web-port=8080",
-        "--dart-define=API_BASE_URL=http://localhost:5678"
+        "--dart-define=API_BASE_URL=http://localhost:5678",
+        "--dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co",
+        "--dart-define=SUPABASE_ANON_KEY=YOUR_ANON_KEY"
       ]
     },
     {
@@ -31,7 +35,10 @@
       "program": "lib/main.dart",
       "deviceId": "chrome",
       "toolArgs": [
-        "--dart-define=API_BASE_URL=https://你的實例.app.n8n.cloud"
+        "--web-port=8080",
+        "--dart-define=API_BASE_URL=https://你的實例.app.n8n.cloud",
+        "--dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co",
+        "--dart-define=SUPABASE_ANON_KEY=YOUR_ANON_KEY"
       ]
     },
     {
@@ -41,8 +48,9 @@
       "program": "lib/main.dart",
       "deviceId": "windows",
       "toolArgs": [
-        "--web-port=8080",
-        "--dart-define=API_BASE_URL=http://localhost:5678"
+        "--dart-define=API_BASE_URL=http://localhost:5678",
+        "--dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co",
+        "--dart-define=SUPABASE_ANON_KEY=YOUR_ANON_KEY"
       ]
     }
   ]

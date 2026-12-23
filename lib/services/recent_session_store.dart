@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'account_session.dart';
+import 'account_storage_keys.dart';
+
 /// 記錄最近編輯的章節（主頁「繼續上課」）
 class RecentSession {
   final String courseId;
@@ -38,17 +41,33 @@ class RecentSessionStore {
   RecentSessionStore._();
   static final RecentSessionStore instance = RecentSessionStore._();
 
-  static const _key = 'recent_session_v1';
+  String? _userId;
   RecentSession? _session;
 
   RecentSession? get session => _session;
 
+  Future<void> bindUser(String? userId) async {
+    _userId = userId;
+    _session = null;
+    if (userId == null || userId.isEmpty) return;
+    await load();
+  }
+
   Future<void> load() async {
+    final userId = _userId ?? AccountSession.instance.userId;
+    if (userId == null || userId.isEmpty) {
+      _session = null;
+      return;
+    }
+    _userId = userId;
     try {
       final prefs = await SharedPreferences.getInstance()
           .timeout(const Duration(seconds: 5));
-      final raw = prefs.getString(_key);
-      if (raw == null) return;
+      final raw = prefs.getString(AccountStorageKeys.recent(userId));
+      if (raw == null) {
+        _session = null;
+        return;
+      }
       _session = RecentSession.fromJson(
         jsonDecode(raw) as Map<String, dynamic>,
       );
@@ -59,11 +78,21 @@ class RecentSessionStore {
   }
 
   Future<void> save(RecentSession session) async {
+    final userId = _userId ?? AccountSession.instance.userId;
+    if (userId == null || userId.isEmpty) return;
+    if (AccountSession.instance.userId != null &&
+        AccountSession.instance.userId != userId) {
+      return;
+    }
+    _userId = userId;
     _session = session;
     try {
       final prefs = await SharedPreferences.getInstance()
           .timeout(const Duration(seconds: 3));
-      await prefs.setString(_key, jsonEncode(session.toJson()));
+      await prefs.setString(
+        AccountStorageKeys.recent(userId),
+        jsonEncode(session.toJson()),
+      );
     } catch (e) {
       debugPrint('RecentSessionStore save error: $e');
     }
@@ -71,7 +100,14 @@ class RecentSessionStore {
 
   Future<void> clear() async {
     _session = null;
+    final userId = _userId ?? AccountSession.instance.userId;
+    if (userId == null) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_key);
+    await prefs.remove(AccountStorageKeys.recent(userId));
+  }
+
+  Future<void> clearForLogout() async {
+    await clear();
+    _userId = null;
   }
 }

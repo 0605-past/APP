@@ -20,7 +20,7 @@ class EmptyChapterGuide extends StatelessWidget {
     final steps = switch (mode) {
       ChapterMode.liveLecture => const [
           ('1', Icons.mic_none_rounded, '開始錄音', '邊聽邊記，語音會自動分段'),
-          ('2', Icons.add_photo_alternate_outlined, '插入投影片', '錄音中按圖示或 Ctrl+Shift+I'),
+          ('2', Icons.add_photo_alternate_outlined, '插入投影片', '可從本機選擇，或用鏡頭拍攝'),
           ('3', Icons.summarize_outlined, '課後點摘要', '右側工作室產生重點與問答'),
         ],
       ChapterMode.postClass => const [

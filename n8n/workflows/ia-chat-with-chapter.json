@@ -12,18 +12,24 @@
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
-      "position": [0, 300],
+      "position": [
+        0,
+        300
+      ],
       "webhookId": "ia-chat-with-chapter"
     },
     {
       "parameters": {
-        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst question = (body.user_question ?? '').trim();\nconst context = (body.context ?? '').trim();\nconst course = (body.course_name ?? '').trim();\nconst chapterId = (body.chapter_id ?? '').trim();\nconst terminology = Array.isArray(body.terminology) ? body.terminology.filter(Boolean) : [];\nconst hasContent = body.has_chapter_content === true || context.length > 0;\nconst mode = hasContent ? 'chapter' : 'general';\n\nif (!question) throw new Error('缺少 user_question');\n\nconst termsHint = terminology.length\n  ? `\\n本課程常用術語：${terminology.join('、')}。`\n  : '';\nconst courseHint = course ? `課程「${course}」` : '本課程';\n\nlet systemMessage;\nlet chatInput;\n\nif (mode === 'general') {\n  systemMessage = `你是「Intellect Archive 智慧課堂筆記系統」的學習助教。\n\n【目前模式】預習／自由問答\n- 學生尚未錄音或尚未建立本章節筆記，想先理解概念再上課做筆記\n- 這是正常且鼓勵的使用方式\n\n【回答原則】\n1. 用繁體中文清楚解釋，適合大學生\n2. 依${courseHint}的學科角度回答；可用該領域的標準知識${termsHint}\n3. 專有名詞建議中英並列，例如：死結（Deadlock）、互斥（Mutual Exclusion）\n4. 可先給結論，再用條列補充；複雜概念舉簡短例子\n5. 不要捏造「本堂課老師說了…」「你的筆記寫著…」等不存在的課堂紀錄\n6. 不要說「根據您提供的資料」等空泛開場\n7. 可在結尾輕提：錄音或插入投影片後再問，可對照你的課堂內容回答\n\n【出處】\n此模式無章節筆記可引用。正文後另起一行輸出：\nSOURCES_JSON:{\"sources\":[]}`;\n\n  chatInput = `${course ? `【課程】${course}\\n` : ''}【模式】預習問答（尚無章節筆記）\\n\\n【學生問題】\\n${question}`;\n} else {\n  systemMessage = `你是「Intellect Archive 智慧課堂筆記系統」的課堂助教，協助大學生複習本堂課內容。\n\n【目前模式】依章節筆記回答\n- 上下文含【課堂逐字稿】、【投影片/白板 OCR】、【參考連結】等\n- 筆記本只顯示逐字稿與圖片；OCR 在【投影片/白板 — 檔名】區塊\n\n【回答原則】\n1. 優先根據【章節內容】回答；不足處可補充${courseHint}的常識，但須標明「補充說明」\n2. 繁體中文；專有名詞可中英並列${termsHint}\n3. 問題提到「第 N 段」「某張投影片」時，優先查對應逐字稿或 OCR\n4. 逐字稿與投影片衝突時，以投影片文字為準\n5. 不要捏造筆記中沒有的內容\n\n【出處標示】\n回答正文後另起一行（不要用 code fence）：\nSOURCES_JSON:{\"sources\":[{\"type\":\"segment\",\"label\":\"第3段\",\"snippet\":\"15字內摘錄\",\"segment_index\":2},{\"type\":\"image\",\"label\":\"第1張投影片\",\"snippet\":\"15字內摘錄\",\"block_id\":\"\"}]}\n- type: segment | image | link\n- segment_index 從 0 起算（第1段=0）；投影片用 label「第N張」並盡量附 block_id（檔名）\n- 無法對應時 sources 為 []`;\n\n  const courseLine = course ? `【課程】${course}` : '';\n  const chapterLine = chapterId ? `【章節 ID】${chapterId}` : '';\n  chatInput = `${courseLine}${courseLine && chapterLine ? '\\n' : ''}${chapterLine}\\n【模式】依章節筆記\\n\\n【章節內容】\\n${context}\\n\\n【學生問題】\\n${question}`;\n}\n\nreturn [{ json: { chatInput, systemMessage, mode } }];"
+        "jsCode": "const body = $input.first().json.body ?? $input.first().json;\nconst question = (body.user_question ?? '').trim();\nconst context = (body.context ?? '').trim();\nconst course = (body.course_name ?? '').trim();\nconst chapterId = (body.chapter_id ?? '').trim();\nconst terminology = Array.isArray(body.terminology) ? body.terminology.filter(Boolean) : [];\nconst hasContent = body.has_chapter_content === true || context.length > 0;\nconst mode = hasContent ? 'chapter' : 'general';\n\nif (!question) throw new Error('缺少 user_question');\n\nconst termsHint = terminology.length\n  ? `\\n本課程常用術語：${terminology.join('、')}。`\n  : '';\nconst courseHint = course ? `課程「${course}」` : '本課程';\n\nlet systemMessage;\nlet chatInput;\n\nif (mode === 'general') {\n  systemMessage = `你是「Intellect Archive 智慧課堂筆記系統」的學習助教。\n\n【目前模式】預習／自由問答\n- 學生尚未錄音或尚未建立本章節筆記，想先理解概念再上課做筆記\n- 這是正常且鼓勵的使用方式\n\n【回答原則】\n1. 用繁體中文清楚解釋，適合大學生\n2. 依${courseHint}的學科角度回答；可用該領域的標準知識${termsHint}\n3. 專有名詞建議中英並列，例如：死結（Deadlock）、互斥（Mutual Exclusion）\n4. 可先給結論，再用條列補充；複雜概念舉簡短例子\n5. 不要捏造「本堂課老師說了…」「你的筆記寫著…」等不存在的課堂紀錄\n6. 不要說「根據您提供的資料」等空泛開場\n7. 可在結尾輕提：錄音或插入投影片後再問，可對照你的課堂內容回答\n8. 此模式的內容屬於一般知識，不是課堂來源\n\n【出處】\n此模式無章節筆記可引用。正文後另起一行輸出：\nSOURCES_JSON:{\"sources\":[]}`;\n\n  chatInput = `${course ? `【課程】${course}\\n` : ''}【模式】預習問答（尚無章節筆記）\\n\\n【學生問題】\\n${question}`;\n} else {\n  systemMessage = `你是「Intellect Archive 智慧課堂筆記系統」的課堂助教，協助大學生複習本堂課內容。\n\n【目前模式】依章節筆記回答\n- 上下文每一段都有 [segment_id=...]，每張投影片與連結都有 block_id=...\n- 只能引用本次提供的這些真實 ID，禁止自行猜測、推算或捏造 ID\n\n【回答原則】\n1. 先根據【章節內容】回答。課堂依據寫在「課堂內容：」之後\n2. 若需補充一般知識，必須另起「補充說明：」，並寫明這不是課堂原文\n3. 繁體中文；專有名詞可中英並列${termsHint}\n4. 逐字稿與投影片衝突時，以投影片文字為準\n5. 不要捏造筆記中沒有的內容\n6. 找不到可支持的課堂原文時，明確說明，且 sources 用 []\n\n【出處標示】\n回答正文後另起一行（不要用 code fence）：\nSOURCES_JSON:{\"sources\":[{\"type\":\"segment\",\"label\":\"第3段\",\"snippet\":\"必須是該段逐字原文摘錄\",\"segment_id\":\"上下文中的真實段落ID\"},{\"type\":\"image\",\"label\":\"第1張投影片\",\"snippet\":\"必須是該區塊逐字原文摘錄\",\"block_id\":\"上下文中的真實區塊ID\"}]}\n- type: segment | image | link\n- segment_id / block_id 必須原樣抄自本次上下文，禁止自創\n- snippet 必須是該來源中連續出現的逐字原文，不可改寫，不可過短到無法確認\n- 不可只給段號或「第 N 段」而不給 ID 與摘錄\n- 無法確認時 sources 為 []，禁止為了填格式而捏造`;\n\n  const courseLine = course ? `【課程】${course}` : '';\n  const chapterLine = chapterId ? `【章節 ID】${chapterId}` : '';\n  chatInput = `${courseLine}${courseLine && chapterLine ? '\\n' : ''}${chapterLine}\\n【模式】依章節筆記\\n\\n【章節內容】\\n${context}\\n\\n【學生問題】\\n${question}`;\n}\n\nreturn [{ json: { chatInput, systemMessage, mode } }];\n"
       },
       "id": "c1-build",
       "name": "Build Prompt",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [220, 300]
+      "position": [
+        220,
+        300
+      ]
     },
     {
       "parameters": {
@@ -37,7 +43,13 @@
       "name": "AI Agent",
       "type": "@n8n/n8n-nodes-langchain.agent",
       "typeVersion": 1.8,
-      "position": [460, 300]
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        460,
+        300
+      ]
     },
     {
       "parameters": {
@@ -50,7 +62,10 @@
       "name": "Gemini 2.5 Flash",
       "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
       "typeVersion": 1,
-      "position": [460, 520],
+      "position": [
+        460,
+        520
+      ],
       "credentials": {
         "googlePalmApi": {
           "name": "Google Gemini(PaLM) Api account"
@@ -65,7 +80,10 @@
       "name": "Format Response",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [700, 300]
+      "position": [
+        700,
+        300
+      ]
     },
     {
       "parameters": {
@@ -77,19 +95,74 @@
       "name": "Respond to Webhook",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [920, 300]
+      "position": [
+        920,
+        300
+      ]
     }
   ],
   "connections": {
-    "Webhook": { "main": [[{ "node": "Build Prompt", "type": "main", "index": 0 }]] },
-    "Build Prompt": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
-    "AI Agent": { "main": [[{ "node": "Format Response", "type": "main", "index": 0 }]] },
-    "Format Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Gemini 2.5 Flash": {
-      "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
-  "settings": { "executionOrder": "v1" },
+  "settings": {
+    "executionOrder": "v1"
+  },
   "active": false,
-  "meta": { "templateCredsSetupCompleted": false }
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
 }

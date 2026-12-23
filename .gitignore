@@ -5,6 +5,11 @@
 .env
 config/local.env
 
+# Temp registration / PDF tooling (not part of the app)
+_form*.txt
+_fix_*.ps1
+_pdfmerge/
+
 # n8n local data
 n8n/.n8n/
 
@@ -53,3 +58,17 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Poster draft iterations (keep only latest in repo)
+docs/poster/poster_intellect_archive_v[1-6].pptx
+docs/poster/�M�D�v�ɮ���_���z�Ұ󵧰O_v[1-6].pptx
+docs/poster/poster_preview.png
+docs/poster/poster_preview_v[2-4].png
+docs/poster/build-poster.ps1
+docs/poster/build-poster-v[2-6].ps1
+docs/poster/專題競賽海報_智慧課堂筆記_v1.pptx
+docs/poster/專題競賽海報_智慧課堂筆記_v2.pptx
+docs/poster/專題競賽海報_智慧課堂筆記_v3.pptx
+docs/poster/專題競賽海報_智慧課堂筆記_v4.pptx
+docs/poster/專題競賽海報_智慧課堂筆記_v5.pptx
+docs/poster/專題競賽海報_智慧課堂筆記_v6.pptx

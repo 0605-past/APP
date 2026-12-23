@@ -1,14 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
-import '../models/chapter.dart';
-import '../models/course.dart';
-import '../models/speech_segment.dart';
-import '../models/note_block.dart';
 import '../models/chapter_question_result.dart';
 import '../models/chat_source.dart';
 import '../models/review_question.dart';
 import '../models/studio_tool.dart';
+import '../utils/image_mime.dart';
 
 /// API 服務層 - 集中管理所有網路請求
 class ApiService {
@@ -52,6 +49,13 @@ class ApiService {
       return '$actionLabel：Gemini 免費 API 配額已用完（每分鐘約 20 次）。'
           '$waitHint'
           '可在 n8n 換模型、啟用付費方案，或減少連續請求（OCR + 問答 + 摘要）。';
+    }
+    if (lower.contains('503') ||
+        lower.contains('service unavailable') ||
+        lower.contains('high demand') ||
+        detail.contains('過載')) {
+      return '$actionLabel：Gemini 模型目前過載（503），屬暫時性問題。'
+          '請等 1–2 分鐘再試，或在 n8n 的 Gemini 節點改為 models/gemini-2.0-flash。';
     }
     return '$actionLabel：$detail';
   }
@@ -133,10 +137,7 @@ class ApiService {
     }
   }
 
-  static String _pickTextFromMap(
-    Map<String, dynamic> data,
-    List<String> keys,
-  ) {
+  static String _pickTextFromMap(Map<String, dynamic> data, List<String> keys) {
     for (final key in keys) {
       final value = data[key];
       if (value == null) continue;
@@ -173,159 +174,40 @@ class ApiService {
         .timeout(const Duration(seconds: 120));
   }
 
-  /// 從 API / Google Sheets 回應解析 segments
-  static List<SpeechSegment> _parseSegments(dynamic raw) {
-    if (raw == null) return [];
+  // 課程／章節持久化已改走 Supabase（CloudDataService）。
+  // n8n 僅保留 AI 工作流（ai-format、chat、summary、process-image/link、quiz）。
 
-    dynamic decoded = raw;
-    if (raw is String && raw.trim().isNotEmpty) {
-      decoded = jsonDecode(raw);
-    }
-
-    if (decoded is List) {
-      return decoded
-          .map((e) => SpeechSegment.fromJson(e as Map<String, dynamic>))
-          .toList();
-    }
-
-    if (decoded is Map<String, dynamic> && decoded['segments'] is List) {
-      return (decoded['segments'] as List)
-          .map((e) => SpeechSegment.fromJson(e as Map<String, dynamic>))
-          .toList();
-    }
-
-    return [];
-  }
-
-  static List<NoteBlock> _parseBlocks(dynamic raw) {
-    if (raw == null) return [];
-
-    dynamic decoded = raw;
-    if (raw is String && raw.trim().isNotEmpty) {
-      decoded = jsonDecode(raw);
-    }
-
-    if (decoded is List) {
-      return decoded
-          .map((e) => NoteBlock.fromJson(e as Map<String, dynamic>))
-          .toList();
-    }
-
-    return [];
-  }
-
-  /// 取得章節內容（n8n → Google Sheets）
-  /// n8n Webhook 查詢參數為 ?id=章節ID
-  Future<Chapter> getChapterContent(String chapterId) async {
-    try {
-      final url = Uri.parse(
-        '$_baseUrl/webhook/get-chapter-content?id=$chapterId',
-      );
-      final response = await http.get(url);
-
-      if (response.statusCode == 404) {
-        return Chapter(
-          id: chapterId,
-          courseName: 'Unknown',
-          segments: [],
-          lastUpdated: DateTime.now(),
-        );
-      }
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes));
-        if (data is Map<String, dynamic>) {
-          return Chapter.fromJson({
-            'id': data['chapter_id'] ?? data['id'] ?? chapterId,
-            'course_name': data['course_name'] ?? 'Unknown',
-            'segments': _parseSegments(
-              data['segments'] ?? data['segments_json'],
-            ),
-            'blocks': _parseBlocks(data['blocks'] ?? data['blocks_json']),
-            'last_updated':
-                data['last_updated'] ?? DateTime.now().toIso8601String(),
-          });
-        }
-      }
-
-      throw Exception('Failed to load chapter: ${response.statusCode}');
-    } catch (e) {
-      debugPrint('Error loading chapter: $e');
-      rethrow;
-    }
-  }
-
-  /// 儲存章節內容（n8n 本機靜態儲存）
-  Future<bool> saveChapterContent(
-    Chapter chapter, {
-    String? chapterName,
-    ChapterMode? chapterMode,
+  /// 依課程名稱／描述，讓 AI 建議這門課可能出現的專有名詞（失敗回傳空清單，不拋錯）
+  Future<List<String>> suggestCourseTerms({
+    required String courseName,
+    String description = '',
+    String language = 'zh-TW',
   }) async {
     try {
-      final url = Uri.parse('$_baseUrl/webhook/save-chapter-content');
-      final response = await http.post(
-        url,
-        headers: {"Content-Type": "application/json; charset=utf-8"},
-        body: jsonEncode({
-          'chapter_id': chapter.id,
-          'course_name': chapter.courseName,
-          'chapter_name': chapterName ?? '',
-          'chapter_mode': chapterMode?.name ?? '',
-          'segments': chapter.segments.map((e) => e.toJson()).toList(),
-          'blocks': chapter.blocks
-              .map((e) => e.toJson(includeBinary: false))
-              .toList(),
-          'last_updated': chapter.lastUpdated.toIso8601String(),
-          'block_count': chapter.blocks.length,
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        return true;
-      } else {
-        throw Exception('Failed to save chapter: ${response.statusCode}');
+      final response = await _postJson('suggest-terms', {
+        'course_name': courseName,
+        'description': description,
+        'language': language,
+      }).timeout(const Duration(seconds: 40));
+      if (response.statusCode != 200) {
+        debugPrint('suggest-terms HTTP ${response.statusCode}');
+        return const [];
       }
-    } catch (e) {
-      debugPrint('Error saving chapter: $e');
-      rethrow;
-    }
-  }
-
-  /// 儲存課程目錄（含章節列表）至 n8n
-  Future<bool> saveCourses(List<Course> courses) async {
-    try {
-      final url = Uri.parse('$_baseUrl/webhook/save-courses');
-      final response = await http.post(
-        url,
-        headers: {"Content-Type": "application/json; charset=utf-8"},
-        body: jsonEncode({
-          'courses': courses.map((c) => c.toJson()).toList(),
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      debugPrint('Error saving courses: $e');
-      return false;
-    }
-  }
-
-  /// 從 n8n 還原課程目錄
-  Future<List<Course>> getCourses() async {
-    try {
-      final url = Uri.parse('$_baseUrl/webhook/get-courses');
-      final response = await http.get(url);
-      if (response.statusCode != 200) return [];
-
-      final data = jsonDecode(utf8.decode(response.bodyBytes));
-      if (data is! Map<String, dynamic>) return [];
-
-      final list = data['courses'] as List<dynamic>? ?? [];
-      return list
-          .map((e) => Course.fromJson(e as Map<String, dynamic>))
+      final parsed = _tryParseJson(utf8.decode(response.bodyBytes));
+      final dynamic raw = parsed is List
+          ? (parsed.isNotEmpty && parsed.first is Map
+                ? (parsed.first as Map)['terms']
+                : parsed)
+          : (parsed is Map ? parsed['terms'] : null);
+      if (raw is! List) return const [];
+      final seen = <String>{};
+      return raw
+          .map((e) => e.toString().trim())
+          .where((t) => t.length >= 2 && seen.add(t.toLowerCase()))
           .toList();
     } catch (e) {
-      debugPrint('Error loading courses: $e');
-      return [];
+      debugPrint('suggest-terms error: $e');
+      return const [];
     }
   }
 
@@ -417,10 +299,13 @@ class ApiService {
     }
 
     if (parsed is Map<String, dynamic>) {
-      final answer = _pickTextFromMap(
-        parsed,
-        const ['answer', 'output', 'result', 'content', 'text'],
-      );
+      final answer = _pickTextFromMap(parsed, const [
+        'answer',
+        'output',
+        'result',
+        'content',
+        'text',
+      ]);
       final sources = _parseSources(parsed['sources']);
       return ChapterQuestionResult(
         answer: answer.isNotEmpty ? answer : 'AI 無法回答這個問題。',
@@ -452,34 +337,6 @@ class ApiService {
         .toList();
   }
 
-  /// 處理向量嵌入 (向語音片段添加向量索引)
-  Future<bool> processVectorEmbedding({
-    required String fileId,
-    required String content,
-  }) async {
-    try {
-      final url = Uri.parse('$_baseUrl/webhook/ai-fix');
-      final response = await http.post(
-        url,
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode({
-          "file_id": fileId,
-          "content": content,
-          "metadata": {"timestamp": DateTime.now().toIso8601String()},
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        return true;
-      } else {
-        throw Exception('Vector embedding failed: ${response.statusCode}');
-      }
-    } catch (e) {
-      debugPrint('Error processing vector embedding: $e');
-      rethrow;
-    }
-  }
-
   /// 圖片 OCR / Vision 分析
   Future<String> processImageBlock({
     required String chapterId,
@@ -492,6 +349,7 @@ class ApiService {
       'chapter_id': chapterId,
       'block_id': blockId,
       'image_base64': base64Data,
+      'mime_type': detectImageMime(base64Data, name: name),
       'name': name,
       'course_name': courseName ?? '',
     });
@@ -529,15 +387,11 @@ class ApiService {
       throw Exception('n8n 尚未建立 process-link 工作流');
     }
 
-    if (response.statusCode == 200) {
-      return _extractTextFromResponse(
-        response,
-        keys: const ['extracted_text', 'output', 'result', 'content', 'summary'],
-        actionLabel: '連結摘要',
-      );
-    }
-
-    throw Exception('連結摘要失敗 (HTTP ${response.statusCode})');
+    return _extractTextFromResponse(
+      response,
+      keys: const ['extracted_text', 'output', 'result', 'content', 'summary'],
+      actionLabel: '連結摘要',
+    );
   }
 
   /// 更新 API 伺服器 URL (用於測試或部署切換)

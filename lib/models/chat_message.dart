@@ -6,12 +6,14 @@ class ChatMessage {
   final String content;
   final DateTime timestamp;
   final List<ChatSource> sources;
+  final bool chapterQa;
 
   ChatMessage({
     required this.role,
     required this.content,
     required this.timestamp,
     this.sources = const [],
+    this.chapterQa = false,
   });
 
   /// 檢查是否為使用者訊息

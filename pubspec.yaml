@@ -39,6 +39,7 @@ dependencies:
   file_picker: ^8.1.7         # 選擇圖片（Web / 桌面）
   shared_preferences: ^2.5.3  # 側欄收闔狀態
   flutter_markdown: ^0.7.7  # 筆記 / 摘要 Markdown 預覽
+  supabase_flutter: ^2.9.0  # Auth + Postgres + Storage
 
 dev_dependencies:
   flutter_test:

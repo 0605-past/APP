@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/chat_message.dart';
 import '../models/chat_source.dart';
 import '../models/studio_tool.dart';
@@ -137,9 +138,7 @@ class _StudioPanelState extends State<StudioPanel> {
         _buildTabBar(),
         const Divider(height: 1),
         Expanded(
-          child: _tab == _PanelTab.chat
-              ? _buildChatArea()
-              : _buildStudioArea(),
+          child: _tab == _PanelTab.chat ? _buildChatArea() : _buildStudioArea(),
         ),
         const Divider(height: 1),
         _buildInputArea(),
@@ -222,8 +221,7 @@ class _StudioPanelState extends State<StudioPanel> {
                   StudioToolCard(
                     tool: tools[i],
                     isSelected: widget.activeTool == tools[i],
-                    isDisabled:
-                        widget.isProcessing || !widget.hasContent,
+                    isDisabled: widget.isProcessing || !widget.hasContent,
                     onTap: () {
                       setState(() => _tab = _PanelTab.studio);
                       widget.onToolSelected(tools[i]);
@@ -322,7 +320,7 @@ class _StudioPanelState extends State<StudioPanel> {
                 widget.hasContent
                     ? 'AI 會結合逐字稿與投影片 OCR 回答，並標示引用出處。'
                     : '尚無筆記時可先預習提問；錄音或插入投影片後，'
-                        'AI 會改為依你的課堂內容回答。',
+                          'AI 會改為依你的課堂內容回答。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: AppColors.textMuted.withOpacity(0.9),
@@ -364,6 +362,7 @@ class _StudioPanelState extends State<StudioPanel> {
             isUser: message.isUserMessage,
             sources: message.sources,
             onSourceTap: widget.onSourceTap,
+            chapterQa: message.chapterQa,
           );
         },
       ),
@@ -554,6 +553,24 @@ class _StudioPanelState extends State<StudioPanel> {
     );
   }
 
+  KeyEventResult _handleInputKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter || HardwareKeyboard.instance.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    // 輸入法選字中的 Enter 用來確認文字，不能送出
+    if (widget.controller.value.composing.isValid) {
+      return KeyEventResult.ignored;
+    }
+    if (!widget.isProcessing && widget.controller.text.trim().isNotEmpty) {
+      _handleAskQuestion();
+    }
+    return KeyEventResult.handled;
+  }
+
   Widget _buildInputArea() {
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
@@ -572,27 +589,32 @@ class _StudioPanelState extends State<StudioPanel> {
           const SizedBox(height: 6),
           Stack(
             children: [
-              TextField(
-                controller: widget.controller,
-                maxLines: 4,
-                minLines: 3,
-                enabled: !widget.isProcessing,
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  height: 1.45,
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: _handleInputKey,
+                child: TextField(
+                  controller: widget.controller,
+                  maxLines: 4,
+                  minLines: 3,
+                  enabled: !widget.isProcessing,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 14,
+                    height: 1.45,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: _tab == _PanelTab.chat
+                        ? (widget.hasContent
+                              ? '輸入問題（可問課堂筆記內容）…'
+                              : '輸入問題（預習／自由問答）…')
+                        : '切換到「AI 對話」提問，或點上方「課堂摘要」',
+                    contentPadding: const EdgeInsets.fromLTRB(14, 12, 14, 48),
+                  ),
+                  onSubmitted: (_) {
+                    if (!widget.isProcessing) _handleAskQuestion();
+                  },
                 ),
-                decoration: InputDecoration(
-                  hintText: _tab == _PanelTab.chat
-                      ? (widget.hasContent
-                            ? '輸入問題（可問課堂筆記內容）…'
-                            : '輸入問題（預習／自由問答）…')
-                      : '切換到「AI 對話」提問，或點上方「課堂摘要」',
-                  contentPadding: const EdgeInsets.fromLTRB(14, 12, 14, 48),
-                ),
-                onSubmitted: (_) {
-                  if (!widget.isProcessing) _handleAskQuestion();
-                },
               ),
               Positioned(
                 bottom: 6,
@@ -601,7 +623,9 @@ class _StudioPanelState extends State<StudioPanel> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton.filled(
-                      onPressed: widget.isProcessing ? null : _handleAskQuestion,
+                      onPressed: widget.isProcessing
+                          ? null
+                          : _handleAskQuestion,
                       icon: widget.isProcessing
                           ? const SizedBox(
                               width: 18,
@@ -609,7 +633,7 @@ class _StudioPanelState extends State<StudioPanel> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.send, size: 18),
-                      tooltip: '送出提問',
+                      tooltip: '送出提問（Enter；Shift+Enter 換行）',
                       style: IconButton.styleFrom(
                         backgroundColor: AppColors.accent,
                         foregroundColor: const Color(0xFF131314),

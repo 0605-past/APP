@@ -43,7 +43,9 @@ def test_echo_suppressed() -> None:
         == ""
     )
     assert suppress_echo("作業系統的死結有", "作業系統的死結有四個") == "作業系統的死結有四個"
-    assert suppress_echo("好。", "好。") == "好。"
+    assert suppress_echo("好。", "好。") == ""
+    assert suppress_echo("好", "好。") == ""
+    assert suppress_echo("OK!", "OK!") == ""
 
 
 if __name__ == "__main__":

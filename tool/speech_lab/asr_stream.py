@@ -186,7 +186,7 @@ def suppress_echo(previous: str, current: str) -> str:
     cur_n = _norm_echo(current)
     if not cur_n:
         return ""
-    if prev_n == cur_n and len(cur_n) >= 4:
+    if prev_n == cur_n and cur_n:
         return ""
     if len(cur_n) >= 6 and prev_n.endswith(cur_n):
         return ""

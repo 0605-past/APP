@@ -8,6 +8,7 @@ import 'mic_level_monitor.dart';
 import 'whisper_asr_client.dart';
 import '../utils/text_dedupe.dart';
 import '../utils/stt_term_correction.dart';
+import '../utils/stt_transcript_sanitize.dart';
 
 /// 本機 Whisper 伺服器的錄音場次（音訊已串流上去）
 class AsrSession {
@@ -229,21 +230,26 @@ class SpeechRecordingService {
       _asrNext = seg.index + 1;
       _commitWhisperSegment(seg);
     }
-    final partial = r.partial;
-    if (partial != null && partial != _currentTempText) {
+    final partial = r.partial == null
+        ? null
+        : sanitizeSttTranscript(r.partial!, courseName: _courseName);
+    if (partial != null && partial.isNotEmpty && partial != _currentTempText) {
       _currentTempText = partial;
       onTextUpdated(_currentTempText);
-    } else if (partial == null && r.segments.isNotEmpty) {
+    } else if ((partial == null || partial.isEmpty) && r.segments.isNotEmpty) {
       _clearLiveText();
     }
   }
 
   void _commitWhisperSegment(AsrSegment seg) {
-    final text = applySttTerminologyHints(
-      seg.text,
-      terminology: _terminology,
+    final text = sanitizeSttTranscript(
+      applySttTerminologyHints(
+        seg.text,
+        terminology: _terminology,
+        courseName: _courseName,
+      ),
       courseName: _courseName,
-    ).trim();
+    );
     if (text.isEmpty) return;
     _trace('whisper-final', '${seg.start.toStringAsFixed(1)}-${seg.end.toStringAsFixed(1)} $text');
     _lastCommittedText = text;
@@ -488,9 +494,12 @@ class SpeechRecordingService {
   }
 
   void _commitCurrentSegment(String words) {
-    final trimmed = applySttTerminologyHints(
-      words.trim(),
-      terminology: _terminology,
+    final trimmed = sanitizeSttTranscript(
+      applySttTerminologyHints(
+        words.trim(),
+        terminology: _terminology,
+        courseName: _courseName,
+      ),
       courseName: _courseName,
     );
     if (trimmed.isEmpty) return;
